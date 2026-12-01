@@ -8,6 +8,11 @@
 # world registry before this library is validated.
 [Zapper]
 inherits = "Goblin"
+# Own tile id, never `creature.goblin`: the debug entity resolver fingerprints
+# an entity by its live render tile, so a second blueprint claiming the goblin
+# tile would mislabel every goblin entity. Same glyph and colour as the base
+# goblin, so the demo looks unchanged.
+parts.Render = { tile = "creature.zapper" }
 parts.Health = { hp = 20 }
 parts.Charge = { charges = 3 }
 scripts = ["scripts/zapper.luau"]

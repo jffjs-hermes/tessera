@@ -2,3 +2,6 @@
 # this through the composed vfs proves a mod can ship new tile definitions that
 # layer onto base (later tile files override id-by-id).
 "creature.goblin.angry" = { glyph = "g", fg = "#ff6060" }
+# The mod's own creature keeps the goblin look it had while it inherited the
+# base Goblin's recolor, under its own tile id.
+"creature.bogling" = { glyph = "g", fg = "#ff6060" }

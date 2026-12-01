@@ -4,5 +4,8 @@
 # handler that logs on Attack.
 [Bogling]
 inherits = "Goblin"
+# Own tile id: `creature.goblin` belongs to the base Goblin blueprint alone, so
+# the debug entity resolver can name a live Bogling correctly.
+parts.Render = { tile = "creature.bogling" }
 parts.Charge = { charges = 5 }
 scripts = ["scripts/bogling-tweak.luau"]

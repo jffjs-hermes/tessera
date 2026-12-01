@@ -5,3 +5,4 @@
 "creature.player" = { glyph = "@", fg = "#ffffff" }
 "creature.humanoid" = { glyph = "h", fg = "#c8a060" }
 "creature.goblin"   = { glyph = "g", fg = "#60c060" }
+"creature.zapper"   = { glyph = "g", fg = "#60c060" }

@@ -92,6 +92,16 @@ impl BlueprintLibrary {
             apply_ops(bp, &patch.file, id, ops)?;
         }
 
+        // Patches are content too: one that points a blueprint at a tile another
+        // blueprint already claims would break the same identity mapping the
+        // loader guards, so hold the candidate library to the same invariant and
+        // reject the whole file (all-or-nothing) when it fails.
+        let mut diags = Vec::new();
+        Self::lint_render_tile_uniqueness(&next, &mut diags);
+        if let Some(first) = diags.into_iter().next() {
+            return Err(first);
+        }
+
         self.blueprints = next;
         Ok(())
     }
@@ -661,6 +671,32 @@ merge = { "parts.Bogus.x" = 1 }
         .unwrap_err()
         .to_string();
         assert!(err.contains("unknown blueprint 'Orc'"), "{err}");
+    }
+
+    #[test]
+    fn patch_that_collides_a_render_tile_is_rejected_and_rolled_back() {
+        let mut lib = load();
+        let err = apply(
+            &mut lib,
+            "[\"Humanoid\"]\nreplace = { \"parts.Render.tile\" = \"creature.goblin\" }",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("render tile collision"), "{err}");
+        assert!(err.contains("'creature.goblin'"), "{err}");
+        assert!(
+            err.contains("'Goblin'") && err.contains("'Humanoid'"),
+            "{err}"
+        );
+        // All-or-nothing: the rejected file left both blueprints untouched.
+        let humanoid = part(&lib, "Humanoid", "Render").as_table().unwrap();
+        assert_eq!(
+            humanoid["tile"].as_str(),
+            Some("creature.humanoid"),
+            "a rejected patch must not commit its tile move"
+        );
+        let goblin = part(&lib, "Goblin", "Render").as_table().unwrap();
+        assert_eq!(goblin["tile"].as_str(), Some("creature.goblin"));
     }
 
     #[test]

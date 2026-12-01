@@ -273,6 +273,15 @@ impl BlueprintLibrary {
             return Err(LoadFail::new(diags));
         }
 
+        // Identity lint: the debug tooling resolves a live entity's blueprint by
+        // matching its stamped render tile against `parts.Render.tile`, so two
+        // blueprints claiming one tile would silently relabel every entity of
+        // that tile. Reject the second claimant, naming both ids and the tile.
+        Self::lint_render_tile_uniqueness(&resolved, &mut diags);
+        if !diags.is_empty() {
+            return Err(LoadFail::new(diags));
+        }
+
         Ok(BlueprintLibrary {
             blueprints: resolved,
         })
@@ -319,6 +328,47 @@ impl BlueprintLibrary {
                             bp.id
                         ),
                     });
+                }
+            }
+        }
+    }
+
+    /// The render tile id a resolved blueprint claims (`parts.Render.tile`), if
+    /// any. A blueprint without a `Render` part can never be a live, drawable
+    /// entity, so it claims no tile.
+    fn render_tile(bp: &Blueprint) -> Option<&str> {
+        bp.part("Render")
+            .and_then(|v| v.get("tile"))
+            .and_then(|v| v.as_str())
+    }
+
+    /// Reject a second blueprint claiming an already-claimed `parts.Render.tile`.
+    /// Walks the resolved set in sorted id order (deterministic diagnostics) and
+    /// reports the later id as the offender, naming both blueprint ids, both
+    /// defining files, and the contested tile.
+    ///
+    /// The rule is what the debug entity resolver depends on: it fingerprints a
+    /// live entity by its stamped render tile, so a duplicate would make every
+    /// entity of that tile resolve to whichever blueprint sorts first.
+    fn lint_render_tile_uniqueness(
+        resolved: &BTreeMap<String, Blueprint>,
+        diags: &mut Vec<BlueprintError>,
+    ) {
+        let mut claimed: BTreeMap<&str, &Blueprint> = BTreeMap::new();
+        for bp in resolved.values() {
+            let Some(tile) = Self::render_tile(bp) else {
+                continue;
+            };
+            match claimed.get(tile) {
+                Some(first) => diags.push(BlueprintError::RenderTileConflict {
+                    path: bp.file.clone(),
+                    id: bp.id.clone(),
+                    other_path: first.file.clone(),
+                    other_id: first.id.clone(),
+                    tile: tile.to_string(),
+                }),
+                None => {
+                    claimed.insert(tile, bp);
                 }
             }
         }
@@ -599,22 +649,30 @@ parts.Render = { tile = "child" }
     fn later_file_redefines_id_last_wins() {
         let r = registry();
         let v = MemVfs::new()
-            .with("blueprints/a.toml", "[Goblin]\nparts.Render = { tile = \"old\" }")
+            .with(
+                "blueprints/a.toml",
+                "[Goblin]\nparts.Render = { tile = \"old\" }\nparts.Stats = { agility = 9 }",
+            )
             .with(
                 "blueprints/b.toml",
                 "[Goblin]\ninherits = \"Humanoid\"\nparts.Stats = { strength = 5 }",
             )
             .with(
                 "blueprints/c.toml",
-                "[Humanoid]\nparts.Render = { tile = \"hum\" }\nparts.Stats = { strength = 1, agility = 2 }",
+                "[Humanoid]\nparts.Stats = { strength = 1, agility = 2 }",
             );
         let lib = BlueprintLibrary::load(&v, &r).unwrap();
         let goblin = lib.get("Goblin").unwrap();
         // b.toml won: Goblin inherits Humanoid and declares only Stats. Its own
-        // Render from a.toml is gone; it now inherits Humanoid's Render ("hum").
+        // Render from a.toml is gone, and Humanoid carries no Render, so Goblin
+        // has none either (a render tile is never inherited across two
+        // spawnable ids — that would collide in the identity resolver).
         assert_eq!(goblin.inherits.as_deref(), Some("Humanoid"));
-        let render = goblin.part("Render").unwrap().as_table().unwrap();
-        assert_eq!(render.get("tile").and_then(|v| v.as_str()), Some("hum"));
+        assert!(
+            goblin.part("Render").is_none(),
+            "a.toml's Render must be replaced away: {:?}",
+            goblin.part("Render")
+        );
         let s = lib.part_typed(&r, "Goblin", "Stats").unwrap();
         assert_eq!(
             s.as_ref().as_any().downcast_ref::<StatsPart>(),
@@ -774,7 +832,8 @@ parts.Render = { tile = "child" }
     #[test]
     fn scripts_inherit_as_whole_set() {
         // Child with no scripts inherits the parent's set; child with scripts
-        // replaces it (no union).
+        // replaces it (no union). Each spawnable id declares its own render
+        // tile, so the fixtures stay valid under the tile-uniqueness rule.
         let v = MemVfs::new()
             .with(
                 "blueprints/base.toml",
@@ -784,6 +843,7 @@ parts.Render = { tile = "child" }
             .with(
                 "blueprints/goblin.toml",
                 "[Goblin]\ninherits = \"Actor\"\n\
+                     parts.Render = { tile = \"goblin\" }\n\
                      scripts = [\"scripts/goblin.luau\"]",
             );
         let lib = BlueprintLibrary::load(&v, &registry()).unwrap();
@@ -803,7 +863,10 @@ parts.Render = { tile = "child" }
                 "[Actor]\nscripts = [\"scripts/shared.luau\"]\n\
                      parts.Render = { tile = \"a\" }",
             )
-            .with("blueprints/goblin.toml", "[Goblin]\ninherits = \"Actor\"");
+            .with(
+                "blueprints/goblin.toml",
+                "[Goblin]\ninherits = \"Actor\"\nparts.Render = { tile = \"goblin\" }",
+            );
         let lib = BlueprintLibrary::load(&v, &registry()).unwrap();
         assert_eq!(
             lib.get("Goblin")
@@ -1154,6 +1217,111 @@ parts.Status = { name = "Staggered", duration = 100, stacking = "expire" }
             .find("'Skill_ZZZ'")
             .expect("second diag sorted: {text}");
         assert!(ability_pos < skill_pos, "{text}");
+    }
+
+    #[test]
+    fn duplicate_render_tile_is_a_named_load_error() {
+        // Two spawnable ids on one tile: the identity resolver would fingerprint
+        // both to whichever sorts first, so the load is rejected and the error
+        // names both ids, both files, and the contested tile.
+        let v = MemVfs::new().with(
+            "blueprints/t.toml",
+            r##"
+[Goblin]
+parts.Render = { tile = "creature.goblin" }
+
+[Zapper]
+parts.Render = { tile = "creature.goblin" }
+"##,
+        );
+        let err = BlueprintLibrary::load(&v, &registry()).unwrap_err();
+        assert_eq!(err.diagnostics.len(), 1, "one collision: {err}");
+        let text = err.to_string();
+        assert!(text.contains("render tile collision"), "{text}");
+        assert!(text.contains("'creature.goblin'"), "{text}");
+        assert!(text.contains("'Goblin'"), "{text}");
+        assert!(text.contains("'Zapper'"), "{text}");
+        assert!(text.contains("blueprints/t.toml"), "{text}");
+        // Deterministic: sorted id order makes the later id the reported offender.
+        let goblin = text.find("'Goblin'").expect("first claimant named");
+        let zapper = text.find("'Zapper'").expect("second claimant named");
+        assert!(goblin < zapper, "{text}");
+    }
+
+    #[test]
+    fn inherited_render_tile_collides_with_the_parent() {
+        // Inheritance flattens the part, so a child that does not override its
+        // parent's Render claims the parent's tile — the most common way to
+        // author this defect by accident.
+        let v = MemVfs::new().with(
+            "blueprints/t.toml",
+            r##"
+[Humanoid]
+parts.Render = { tile = "creature.humanoid" }
+
+[Goblin]
+inherits = "Humanoid"
+parts.Render = { tile = "creature.goblin" }
+
+[Bogling]
+inherits = "Goblin"
+"##,
+        );
+        let text = BlueprintLibrary::load(&v, &registry())
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("render tile collision"), "{text}");
+        assert!(text.contains("'Bogling'"), "{text}");
+        assert!(text.contains("'Goblin'"), "{text}");
+        assert!(text.contains("'creature.goblin'"), "{text}");
+
+        // Giving the child its own tile resolves it.
+        let v = MemVfs::new().with(
+            "blueprints/t.toml",
+            r##"
+[Humanoid]
+parts.Render = { tile = "creature.humanoid" }
+
+[Goblin]
+inherits = "Humanoid"
+parts.Render = { tile = "creature.goblin" }
+
+[Bogling]
+inherits = "Goblin"
+parts.Render = { tile = "creature.bogling" }
+"##,
+        );
+        let lib = BlueprintLibrary::load(&v, &registry()).unwrap();
+        assert_eq!(
+            lib.get("Bogling")
+                .unwrap()
+                .part("Render")
+                .and_then(|v| v.get("tile"))
+                .and_then(|v| v.as_str()),
+            Some("creature.bogling"),
+            "own tile wins over the inherited one"
+        );
+    }
+
+    #[test]
+    fn blueprints_without_a_render_part_claim_no_tile() {
+        // Content kinds and abstract stat roots never spawn as drawable
+        // entities, so any number of them may omit Render.
+        let v = MemVfs::new().with(
+            "blueprints/t.toml",
+            r##"
+[Actor]
+parts.Stats = { strength = 1 }
+
+[Hollow]
+inherits = "Actor"
+
+[Another]
+parts.Stats = { strength = 2 }
+"##,
+        );
+        let lib = BlueprintLibrary::load(&v, &registry()).unwrap();
+        assert_eq!(classes(&lib).len(), 3);
     }
 
     #[test]

@@ -7,7 +7,10 @@
 
 [GoblinRaider]
 inherits = "Humanoid"
-parts.Render = { tile = "creature.goblin" }
+# Own tile id, never `creature.goblin`: the debug entity resolver fingerprints
+# an entity by its live render tile, so a raider must not claim the goblin's.
+# Same glyph and colour as the goblin, so the batch runs look unchanged.
+parts.Render = { tile = "creature.goblin.raider" }
 parts.RaiderBrain = { detect = 40 }
 parts.Health = { hp = 34 }
 parts.Attributes = { might = 9, agility = 13, toughness = 9, will = 6, intellect = 7 }
