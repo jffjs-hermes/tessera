@@ -21,6 +21,8 @@ flowchart LR
         Effects["effects.rs\nStatusEffects, Charges"]
         Stats["stats.rs\nAttributes, Level, Bonuses"]
         Derived["effects::Derived\ncached derived values"]
+        Combat["combat.rs\nattack resolution + combat cache"]
+        Items["items.rs\nequipment + inventory"]
         Vfs --> World
         Vfs --> Zone
         World --> Broker
@@ -30,6 +32,8 @@ flowchart LR
         Effects --> Events
         Stats --> Events
         Events --> Derived
+        Combat --> Events
+        Items --> Broker
     end
 
     subgraph Script["tessera-script — Luau host"]
@@ -64,4 +68,4 @@ flowchart LR
     PlannedMods -. future loader boundary .-> Vfs
 ```
 
-**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` is planned as a separate crate; the current mod loading path is in the existing core/binary code.
+**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `combat.rs` resolves `Attack` using cached `Derived`/`Combat` inputs and the named `combat` RNG stream; `items.rs` owns persistent equipment/inventory parts. `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` is planned as a separate crate; the current mod loading path is in the existing core/binary code.

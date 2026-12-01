@@ -41,6 +41,7 @@ Execution order: M4, M6 (world slice and demo), M5 (mod loader), M7, M8. M8 may 
 
 ### S2 — Melee combat, gear, Knight (sim phase 1)
 
+- [x] **S2 complete (2026-12-01):** the typed attack pipeline, equipment and inventory parts, armor-load speed recompute, Knight/Goblin Raider content, and deterministic phase-1 batch harness shipped. The running headless demo maps the expert Knight through doorway/open three-raider scenarios; seeded runs report reproducible win, damage, kill, HP, and stalemate metrics.
 - **Gap and surface:** replace the minimal Attack/TakeDamage path with before-hit, hit/miss, block, crit, damage, resistance, threshold, and death events. Add inventory/equipment slots, weapons, armor, tier, weight, armor-load speed penalty, and the Knight/Goblin Raider blueprints.
 - **Subsystems and boundary:** `tessera-core` event bus, scheduler, parts and save hooks; `tessera-script` combat rules and tuning; console/inspector for equipment. Native owns legal targeting, occupancy, roll ordering, integer damage, and invariant-safe health changes. Scripts own hit formulas, resistance policy, and item tuning.
 - **Dependencies and missing capability:** follows S1; equipment/inventory, typed hit-resolution events, damage types, tier/quality, and save serialization do not exist. Add named combat RNG fork without changing unrelated streams and plan a save version bump.
@@ -137,4 +138,4 @@ These choices remain explicit review questions rather than silent architecture d
 
 ## Status notes
 
-M5 is complete on the board and here. M8 remains planned and deferred from M6. M7 save/load render-tile preservation was addressed separately; any remaining save/render regression must be verified before S9–S11 rely on visual round trips.
+M5 is complete on the board and here. S2 is complete; M8 remains planned and deferred from M6. M7 save/load render-tile preservation was addressed separately; any remaining save/render regression must be verified before S9–S11 rely on visual round trips.
