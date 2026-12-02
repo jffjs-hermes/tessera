@@ -13,7 +13,12 @@ flowchart TD
     Action -->|UseAbility| Ability["UseAbility event"]
     Action -->|Wait| Wait["cost turn; no action event"]
     Move --> Bus["SimContext::dispatch\nEventBus"]
-    Attack --> Bus
+    Attack --> Legal["target legality + occupancy"]
+    Legal --> Before["BeforeHit\nscript/native mutators"]
+    Before --> Roll["combat RNG\nhit → block → damage"]
+    Roll --> Combat["Hit / Missed / Blocked\nresistance + threshold"]
+    Combat --> Damage["TakeDamage → Death"]
+    Damage --> Bus
     Ability --> Bus
     Start --> Bus
     Bus --> Native["native handlers\nmap + broker"]
@@ -22,6 +27,8 @@ flowchart TD
     Native --> Effects["effects.rs\nStatusEffects / Charges\nexpiry and stagger seams"]
     Script --> Broker
     Effects --> Bus
+    Equipment["Equipment / Inventory\nweapon + armor parts"] --> Combat
+    Combat --> Stats["Derived accuracy / defense / speed"]
     Dirty["declared dirtying events\nspawn / part change / status"] --> Recompute["RecomputeDerived event"]
     Recompute --> Bus
     Bus --> Rules["rules/stats.luau\nformula bases"]
@@ -43,4 +50,4 @@ flowchart TD
     RendererOwner -.-> Renderer
 ```
 
-**Legend:** `Move`, `Attack`, `UseAbility`, `RecomputeDerived`, and `ActorTurnStart` are typed events. `rules/stats.luau` owns formula/tuning policy; `recompute::finalize_derived` owns native status modifiers, clamps, and the HP invariant. The renderer is downstream of state reads; it never dispatches events or mutates the broker. Effects are native parts and event handlers in `effects.rs`, not a separate `StatusStore` type. Native hot-loop reads use the cache and do not call scripts.
+**Legend:** `Move`, `Attack`, `BeforeHit`, `Hit`, `Missed`, `Blocked`, `TakeDamage`, `Death`, `UseAbility`, `RecomputeDerived`, and `ActorTurnStart` are typed events. `combat.rs` owns legal targeting, fixed roll order on the named `combat` stream, integer damage, resistance, threshold, and health invariants; scripts provide cached combat inputs. Equipment and inventory are persistent item parts, while `Combat` and `Derived` are rebuilt caches. The renderer is downstream of state reads; it never dispatches events or mutates the broker. Effects are native parts and event handlers in `effects.rs`, not a separate `StatusStore` type. Native hot-loop reads use the cache and do not call scripts.

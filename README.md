@@ -10,9 +10,10 @@ inspired by Caves of Qud. Desktop only (Linux/macOS/Windows; CI builds and tests
 **Status:** M0 (scaffold), M1 (tile renderer), M2 (data-driven entities), M3 (typed event
 bus + energy scheduler wired into the demo), M4 (Luau scripting), M5 (mod loader), M6 (world slice
 and demo) and M7 (saves and tooling) complete, and S0 (schema spike: typed tuning, native
-effects/status lifecycle, Shield Bash vertical slice) shipped. S1 (stats and derived values) is
-complete; S2 (melee combat, gear, and Knight) is next. The M8 (field of view) milestone can run
-alongside S2–S6 per the roadmap.
+effects/status lifecycle, Shield Bash vertical slice) shipped. S1 (stats and derived values) and
+S2 (melee combat, gear, and Knight, including the phase-1 sim harness) are complete. The M8 (field
+of view) milestone can run
+alongside S3–S6 per the roadmap.
 
 ## Run
 
