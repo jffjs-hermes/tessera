@@ -83,6 +83,18 @@ pub enum BlueprintError {
         id: String,
         path: String,
     },
+    #[error(
+        "render tile collision: tile '{tile}' is claimed by both blueprint '{other_id}' \
+         ({other_path}) and blueprint '{id}' ({path}); every blueprint that can be a live \
+         entity needs its own parts.Render.tile — give it a new tile id in tiles/*.toml"
+    )]
+    RenderTileConflict {
+        path: String,
+        id: String,
+        other_path: String,
+        other_id: String,
+        tile: String,
+    },
     #[error("invalid patch path '{path}' in blueprint '{id}' ({file}): {msg}")]
     InvalidPatchPath {
         file: String,
