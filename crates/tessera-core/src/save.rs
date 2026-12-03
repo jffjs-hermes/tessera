@@ -26,7 +26,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::combat::{PART_COMBAT, PART_WEAPON, Weapon};
 use crate::ecs::{EntityBroker, Part, PartError, PartRegistry, PartTypeId};
-use crate::effects::{Abilities, Charges, PART_ABILITIES, PART_CHARGES, PART_DERIVED};
+use crate::effects::{
+    Abilities, Charges, PART_ABILITIES, PART_CHARGES, PART_DERIVED, PART_STATUS_EFFECTS,
+    StatusEffects,
+};
 use crate::events::{Health, PART_HEALTH, PART_POSITION, Position};
 use crate::items::{Equipment, Inventory, PART_EQUIPMENT, PART_INVENTORY};
 use crate::rng::SimRng;
@@ -44,7 +47,9 @@ use crate::world::RenderTile;
 /// `UnsupportedVersion`, the accepted pre-release policy for every new
 /// persistent part.
 /// 3 → 4: `pending_windups` joins the snapshot (a save taken mid-telegraph
-/// resumes exactly); v3 saves are rejected the same way.
+/// resumes exactly) and `StatusEffects` joins the whitelist (live instances
+/// keep their duration window, stack counter and payload value); v3 saves are
+/// rejected the same way.
 pub const SAVE_FORMAT_VERSION: u32 = 4;
 
 /// Four-byte magic that identifies a Tessera save file.
@@ -406,6 +411,25 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
             ])))
         },
         |v| typed_restore::<Charges>(PART_CHARGES, v),
+    );
+
+    // Applied statuses are state of record: the instance snapshot (duration,
+    // stack counter, payload value, tags, modifiers) must survive a save so a
+    // loaded world keeps its live slows, blinds and stuns. Restore goes through
+    // the typed deserializer, so a malformed instance fails closed.
+    hooks.register(
+        PART_STATUS_EFFECTS,
+        |part| {
+            let store = part
+                .as_any()
+                .downcast_ref::<StatusEffects>()
+                .ok_or_else(|| not_a(PART_STATUS_EFFECTS, "StatusEffects"))?;
+            toml::Value::try_from(store.clone()).map_err(|e| PartError::BuildFailed {
+                name: PART_STATUS_EFFECTS.into(),
+                msg: e.to_string(),
+            })
+        },
+        |v| typed_restore::<StatusEffects>(PART_STATUS_EFFECTS, v),
     );
 
     // Script parts: snapshot generically through the closed PartValue map, and

@@ -105,18 +105,94 @@ pub struct RankGrants {
     pub abilities: Vec<String>,
 }
 
-/// `parts.Status`: identity, duration and stacking policy of a status.
-/// Runtime behavior (application, duration bookkeeping, modifiers) is later
-/// increments; this is the schema only.
+/// `parts.Status`: identity, duration, stacking policy and the counting /
+/// resistance fields of a status. Runtime behavior (application resolution,
+/// duration bookkeeping, modifiers) lives in the native effect runtime
+/// ([`crate::effects`]); this is the authored schema.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub name: String,
-    /// Duration in game-time units.
+    /// Duration in game-time units. `-1` is the permanent marker sentinel
+    /// (never elapsed; used for grant-time markers).
     pub duration: i64,
     pub stacking: Stacking,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Stack counting cap. `0` = the status does not count stacks and keeps
+    /// the plain per-policy duration semantics.
+    #[serde(default)]
+    pub max_stacks: i64,
+    /// Status id applied once [`Self::stacks_to_at`] stacks are reached
+    /// (`""` = no follow-up status).
+    #[serde(default)]
+    pub stacks_to: String,
+    /// Stack count at which the follow-up status applies. `0` = none.
+    #[serde(default)]
+    pub stacks_to_at: i64,
+    /// The attribute the application chance roll resists with.
+    #[serde(default)]
+    pub resist_stat: ResistStat,
+    /// Whether the Toughness length formula shortens this status's duration.
+    #[serde(default)]
+    pub toughness_shortens: bool,
+}
+
+impl Status {
+    /// Fail-closed field validation (called by the resolver before anything is
+    /// stored): negative counting fields and a half-declared follow-up status
+    /// are content errors, never silently defaulted.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_stacks < 0 {
+            return Err(format!(
+                "status '{}' declares max_stacks {} (must be >= 0)",
+                self.name, self.max_stacks
+            ));
+        }
+        if self.stacks_to_at < 0 {
+            return Err(format!(
+                "status '{}' declares stacks_to_at {} (must be >= 0)",
+                self.name, self.stacks_to_at
+            ));
+        }
+        if self.stacks_to_at > 0 && self.stacks_to.trim().is_empty() {
+            return Err(format!(
+                "status '{}' declares stacks_to_at {} without a stacks_to id",
+                self.name, self.stacks_to_at
+            ));
+        }
+        if self.stacks_to_at > 0 && self.max_stacks > 0 && self.stacks_to_at > self.max_stacks {
+            return Err(format!(
+                "status '{}' can never reach stacks_to_at {} (max_stacks {})",
+                self.name, self.stacks_to_at, self.max_stacks
+            ));
+        }
+        if self.duration < 0 && self.duration != -1 {
+            return Err(format!(
+                "status '{}' declares duration {} (must be >= 0, or -1 for permanent)",
+                self.name, self.duration
+            ));
+        }
+        Ok(())
+    }
+
+    /// The permanent marker sentinel (`duration = -1`): never elapsed.
+    pub fn is_permanent(&self) -> bool {
+        self.duration < 0
+    }
+}
+
+/// The attribute a status application roll resists with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResistStat {
+    /// No resistance term (a direct application).
+    #[default]
+    None,
+    /// Resisted by the target's Toughness.
+    Toughness,
+    /// Resisted by the target's Will.
+    Will,
 }
 
 /// How repeated applications of the same status id combine.

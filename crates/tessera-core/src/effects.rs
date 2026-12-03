@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use hecs::Entity;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::blueprints::BlueprintLibrary;
@@ -42,7 +42,8 @@ use crate::events::{
     ApplyStatus, DamageSource, Death, HandlerAction, LATE, Move, NORMAL, Point, SimContext,
     StatusApplied, StatusExpired, TakeDamage, TileEntry, UseAbility,
 };
-use crate::kinds::Stacking;
+use crate::kinds::{ResistStat, Stacking, Status};
+use crate::stats::{Attributes, PART_ATTRIBUTES};
 use crate::windup::{
     PART_WINDUP, PendingWindup, WindUp, WindupCancelled, WindupCompleted, WindupReason,
     WindupStarted,
@@ -82,6 +83,22 @@ pub const INDEPENDENT_CAP: usize = 8;
 /// same one the script-visible `engine.rng("combat")` names), never from the
 /// parent context stream.
 pub const COMBAT_STREAM_LABEL: &str = "combat";
+
+/// Label of the status RNG stream: every application-chance roll draws from
+/// this one persistent named stream, so adding a roll here can never shift a
+/// combat draw.
+pub const STATUS_STREAM_LABEL: &str = "status";
+
+/// `Tuning_Combat` key: resistance points per attribute point above 10.
+pub const STATUS_PER_PT_KEY: &str = "status_per_pt";
+/// Fallback when the tuning table does not carry the key.
+pub const STATUS_PER_PT_DEFAULT: i64 = 2;
+/// The application-chance clamp.
+pub const STATUS_CHANCE_MIN: i64 = 5;
+/// The application-chance clamp.
+pub const STATUS_CHANCE_MAX: i64 = 95;
+/// Toughness points that remove one percent of a shortenable duration.
+const TOUGHNESS_SHORTEN_PER_PT: i64 = 2;
 
 // ---------------------------------------------------------------------------
 // Declarative effect parts
@@ -141,9 +158,10 @@ pub struct Damage {
 }
 
 /// `parts.Effect`: declarative consequences — status ids to apply (in
-/// declared order), a push distance in tiles, and an optional script name for
-/// exceptional effects (`""` = none; scripts *add* behavior, they never
-/// replace the declarative parts).
+/// declared order), a push distance in tiles, the application-chance potency
+/// carried to each applied status (`0` = a direct application), and an
+/// optional script name for exceptional effects (`""` = none; scripts *add*
+/// behavior, they never replace the declarative parts).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Effect {
@@ -151,6 +169,8 @@ pub struct Effect {
     pub applies: Vec<String>,
     #[serde(default)]
     pub push: i64,
+    #[serde(default)]
+    pub potency: i64,
     #[serde(default)]
     pub script: String,
 }
@@ -260,19 +280,33 @@ pub struct Modifiers {
 
 /// The reserved control key inside a `Modifiers` payload.
 pub const CONTROL_SKIP_TURNS: &str = "skip_turns";
+/// The reserved control key: while any live instance carries `stun >= 1` the
+/// actor's scheduled actions become waits (the "cannot act" control state).
+pub const CONTROL_STUN: &str = "stun";
+/// The reserved control key: a live `hp_floor >= 1` clamps the entity's HP to
+/// that floor when damage lands.
+pub const CONTROL_HP_FLOOR: &str = "hp_floor";
+
+/// The reserved control keys: carried and surfaced separately, never applied
+/// to a stat base.
+const CONTROL_KEYS: [&str; 3] = [CONTROL_SKIP_TURNS, CONTROL_STUN, CONTROL_HP_FLOOR];
+
+fn is_control_key(stat: &str) -> bool {
+    CONTROL_KEYS.contains(&stat)
+}
 
 impl Modifiers {
     /// Apply the fixed additive-then-percent order to `base`, integer math,
-    /// truncation toward zero. Control fields (`skip_turns`) are excluded.
+    /// truncation toward zero. Control fields are excluded.
     pub fn apply(&self, base: i64) -> i64 {
         let mut v = base;
         for (stat, m) in &self.stats {
-            if stat != CONTROL_SKIP_TURNS {
+            if !is_control_key(stat) {
                 v += m.add;
             }
         }
         for (stat, m) in &self.stats {
-            if stat != CONTROL_SKIP_TURNS && m.pct != 0 {
+            if !is_control_key(stat) && m.pct != 0 {
                 v = v.saturating_mul(m.pct) / 100;
             }
         }
@@ -282,6 +316,16 @@ impl Modifiers {
     /// The resolved skip-turn count (the control field's `add`).
     pub fn skip_turns(&self) -> i64 {
         self.stats.get(CONTROL_SKIP_TURNS).map_or(0, |m| m.add)
+    }
+
+    /// The stun control value (`>= 1` means "cannot act" while live).
+    pub fn stun(&self) -> i64 {
+        self.stats.get(CONTROL_STUN).map_or(0, |m| m.add)
+    }
+
+    /// The HP-floor control value (`0` = no floor).
+    pub fn hp_floor(&self) -> i64 {
+        self.stats.get(CONTROL_HP_FLOOR).map_or(0, |m| m.add)
     }
 
     /// The resolver entry for one stat key (the `add`/`pct` steps a live
@@ -362,24 +406,63 @@ impl<'de> Deserialize<'de> for Modifiers {
     }
 }
 
+/// Canonical serialization: the same shapes the deserializer accepts
+/// (`stat = add`, `stat_pct = pct`, or `stat = { add, pct }`). This is the
+/// save-snapshot form, so a modifier list round-trips through the typed
+/// restore path unchanged. Zero steps are omitted; a fully zero entry is
+/// written as `stat = 0`.
+impl Serialize for Modifiers {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.stats.len()))?;
+        for (stat, m) in &self.stats {
+            if m.add != 0 && m.pct == 0 {
+                map.serialize_entry(stat, &m.add)?;
+            } else if m.add == 0 && m.pct != 0 {
+                map.serialize_entry(&format!("{stat}_pct"), &m.pct)?;
+            } else {
+                let mut inner = std::collections::BTreeMap::new();
+                inner.insert("add", m.add);
+                inner.insert("pct", m.pct);
+                map.serialize_entry(stat, &inner)?;
+            }
+        }
+        map.end()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Status store
 // ---------------------------------------------------------------------------
 
 /// One applied status instance, snapshotted at application time (the hot
 /// reload rule: in-flight instances keep their applied duration/tags/
-/// modifiers; only *new* applications read the reloaded definition).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// modifiers/stack payload; only *new* applications read the reloaded
+/// definition).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusInstance {
     /// Monotonic per-entity application sequence (deterministic tie-break and
     /// instance identity for the independent cap).
     pub seq: u64,
     pub duration_remaining: i64,
+    /// Stack counter (always `>= 1`; non-counting statuses stay at 1).
+    #[serde(default = "one_stack")]
+    pub stacks: i64,
+    /// Pool-style payload (an absorb amount, a mark's entity id); `0` = none.
+    #[serde(default)]
+    pub value: i64,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub modifiers: Modifiers,
+}
+
+fn one_stack() -> i64 {
+    1
 }
 
 /// What one [`StatusEffects::apply`] call did.
@@ -402,7 +485,7 @@ pub enum ApplyOutcome {
 /// The per-entity native status store: status blueprint id → applied
 /// instances in application order. Deterministic by construction — every
 /// container iterates sorted-key / application order, never a hash map.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StatusEffects {
     applied: BTreeMap<String, Vec<StatusInstance>>,
@@ -414,7 +497,8 @@ impl StatusEffects {
         Self::default()
     }
 
-    /// Apply one status application under its stacking policy:
+    /// Apply one status application under its stacking policy, ignoring the
+    /// counting/payload fields (the non-counting shorthand):
     ///
     /// - `refresh`: reapplication resets the duration of the existing
     ///   instance (first in application order);
@@ -429,18 +513,47 @@ impl StatusEffects {
         tags: &[String],
         modifiers: Modifiers,
     ) -> ApplyOutcome {
+        self.apply_counting(status, duration, stacking, tags, modifiers, 0, 0)
+            .0
+    }
+
+    /// The full application, with the counting cap and the pool payload.
+    ///
+    /// A count-capable status (`max_stacks > 0`) increments the instance's
+    /// stack counter on reapplication (capped at `max_stacks`) in addition to
+    /// the stacking policy's duration behavior; a fresh instance starts at one
+    /// stack. Returns `(outcome, resulting stack count)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_counting(
+        &mut self,
+        status: &str,
+        duration: i64,
+        stacking: Stacking,
+        tags: &[String],
+        modifiers: Modifiers,
+        max_stacks: i64,
+        value: i64,
+    ) -> (ApplyOutcome, i64) {
+        let counting = max_stacks > 0;
         let entry = self.applied.entry(status.to_string()).or_default();
+        let bump = |inst: &mut StatusInstance| {
+            if counting {
+                inst.stacks = (inst.stacks + 1).min(max_stacks.max(1));
+            }
+        };
         match stacking {
             Stacking::Refresh => {
                 if let Some(first) = entry.first_mut() {
                     first.duration_remaining = duration;
-                    return ApplyOutcome::Refreshed;
+                    bump(first);
+                    return (ApplyOutcome::Refreshed, first.stacks);
                 }
             }
             Stacking::Stack => {
                 if let Some(first) = entry.first_mut() {
                     first.duration_remaining = first.duration_remaining.saturating_add(duration);
-                    return ApplyOutcome::Stacked;
+                    bump(first);
+                    return (ApplyOutcome::Stacked, first.stacks);
                 }
             }
             Stacking::Independent => {}
@@ -451,6 +564,8 @@ impl StatusEffects {
         entry.push(StatusInstance {
             seq,
             duration_remaining: duration,
+            stacks: 1,
+            value,
             tags: tags.to_vec(),
             modifiers,
         });
@@ -465,13 +580,19 @@ impl StatusEffects {
                 .map(|(idx, _)| idx)
                 .expect("entry is non-empty at cap");
             let evicted_seq = entry.remove(victim).seq;
-            return ApplyOutcome::Independent {
-                evicted: Some(evicted_seq),
-            };
+            return (
+                ApplyOutcome::Independent {
+                    evicted: Some(evicted_seq),
+                },
+                1,
+            );
         }
         match stacking {
-            Stacking::Independent => ApplyOutcome::Independent { evicted: None },
-            _ => ApplyOutcome::Applied,
+            Stacking::Independent => (
+                ApplyOutcome::Independent { evicted: None },
+                entry.last().map_or(1, |i| i.stacks),
+            ),
+            _ => (ApplyOutcome::Applied, entry.last().map_or(1, |i| i.stacks)),
         }
     }
 
@@ -482,6 +603,46 @@ impl StatusEffects {
     /// Instances of one status, in application order.
     pub fn instances(&self, status: &str) -> &[StatusInstance] {
         self.applied.get(status).map_or(&[], Vec::as_slice)
+    }
+
+    /// The stack count of a status's first instance (`0` when absent).
+    pub fn stacks(&self, status: &str) -> i64 {
+        self.instances(status).first().map_or(0, |i| i.stacks)
+    }
+
+    /// The payload value of a status's first instance (`0` when absent).
+    pub fn value(&self, status: &str) -> i64 {
+        self.instances(status).first().map_or(0, |i| i.value)
+    }
+
+    /// The total live stack count across every instance (deterministic sum).
+    pub fn total_stacks(&self) -> i64 {
+        self.applied
+            .values()
+            .flat_map(|v| v.iter())
+            .map(|i| i.stacks)
+            .sum()
+    }
+
+    /// Whether any live instance carries the `stun` control field: the actor's
+    /// scheduled actions become waits while true.
+    pub fn stun_active(&self) -> bool {
+        self.applied
+            .values()
+            .flat_map(|v| v.iter())
+            .any(|i| i.modifiers.stun() >= 1)
+    }
+
+    /// The highest live `hp_floor` control value (`0` = no floor). Damage
+    /// application clamps HP to this floor while the status is live.
+    pub fn hp_floor(&self) -> i64 {
+        self.applied
+            .values()
+            .flat_map(|v| v.iter())
+            .map(|i| i.modifiers.hp_floor())
+            .max()
+            .unwrap_or(0)
+            .max(0)
     }
 
     /// All live status ids, sorted.
@@ -533,12 +694,18 @@ impl StatusEffects {
 
     /// Decrement every instance by `dt` game-time units; remove and return
     /// `(status id, seq)` for each expiration, in deterministic order
-    /// (status id sorted, then application order).
+    /// (status id sorted, then application order). A permanent marker
+    /// (`duration_remaining < 0`) never elapses.
     pub fn elapse(&mut self, dt: i64) -> Vec<(String, u64)> {
         let mut expired = Vec::new();
         for (status, instances) in &mut self.applied {
             let mut keep = Vec::with_capacity(instances.len());
             for mut inst in std::mem::take(instances) {
+                if inst.duration_remaining < 0 {
+                    // Permanent marker: never elapses.
+                    keep.push(inst);
+                    continue;
+                }
                 inst.duration_remaining -= dt;
                 if inst.duration_remaining <= 0 {
                     expired.push((status.clone(), inst.seq));
@@ -839,6 +1006,8 @@ fn resolve_ability_now(
             let _ = ctx.dispatch(ApplyStatus {
                 target,
                 status: status.clone(),
+                potency: eff.potency,
+                value: 0,
             });
         }
         if eff.push > 0
@@ -886,16 +1055,18 @@ fn resolve_push_dest(
     (cur != Point::new(tp.x, tp.y)).then_some(cur)
 }
 
-/// `ApplyStatus { target, status }`: resolve the status blueprint, snapshot
-/// its duration/tags/modifiers into the target's [`StatusEffects`] store
-/// under the stacking policy, then fire [`StatusApplied`]. Unknown status id
-/// cancels (no `StatusApplied` fires).
+/// `ApplyStatus { target, status, potency }`: resolve the status blueprint,
+/// compute the effective duration, roll the application chance (when
+/// `potency > 0`), snapshot the result into the target's [`StatusEffects`]
+/// store under the stacking policy, then fire [`StatusApplied`] carrying the
+/// resulting stack count. Unknown status id (or a malformed declaration)
+/// cancels with no event.
 fn resolve_apply_status(
     ctx: &mut SimContext,
     ev: &mut ApplyStatus,
     library: &Arc<RwLock<BlueprintLibrary>>,
 ) -> HandlerAction {
-    let (duration, stacking, tags, modifiers) = {
+    let (decl, modifiers, resist_pt) = {
         let lib = library.read().unwrap_or_else(|p| p.into_inner());
         let Some(bp) = lib.get(&ev.status) else {
             return HandlerAction::Cancel;
@@ -903,17 +1074,34 @@ fn resolve_apply_status(
         let Some(cfg) = bp.part("Status") else {
             return HandlerAction::Cancel;
         };
-        let Ok(st) = parse_part::<crate::kinds::Status>("Status", cfg) else {
+        let Ok(st) = parse_part::<Status>("Status", cfg) else {
             return HandlerAction::Cancel;
         };
+        if st.validate().is_err() {
+            return HandlerAction::Cancel;
+        }
         let modifiers = bp
             .part(PART_MODIFIERS)
             .and_then(|v| parse_part::<Modifiers>(PART_MODIFIERS, v).ok())
             .unwrap_or_default();
-        (st.duration, st.stacking, st.tags, modifiers)
+        (st, modifiers, resist_per_pt(&lib))
     };
 
-    {
+    // Application chance: only a potency-carrying source rolls. The roll draws
+    // one d100 from the named `status` stream; a resisted application ends the
+    // event without storing anything or firing `StatusApplied`.
+    if ev.potency > 0 {
+        let resist = resist_value(ctx, ev.target, decl.resist_stat);
+        let chance = application_chance(ev.potency, resist, resist_pt);
+        let roll = i64::from(ctx.stream(STATUS_STREAM_LABEL).below(100)) + 1;
+        if roll > chance {
+            return HandlerAction::Continue;
+        }
+    }
+
+    let duration = effective_duration(ctx, ev.target, &decl);
+
+    let stacks = {
         let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
         if !broker
             .part_map(ev.target)
@@ -930,14 +1118,85 @@ fn resolve_apply_status(
         else {
             return HandlerAction::Cancel;
         };
-        store.apply(&ev.status, duration, stacking, &tags, modifiers);
-    }
+        let (_, stacks) = store.apply_counting(
+            &ev.status,
+            duration,
+            decl.stacking,
+            &decl.tags,
+            modifiers,
+            decl.max_stacks,
+            ev.value,
+        );
+        stacks
+    };
 
     let _ = ctx.dispatch(StatusApplied {
         target: ev.target,
         status: ev.status.clone(),
+        stacks,
     });
+
+    // Follow-up status at the stack threshold (Chilled -> Frozen): a deferred
+    // application after the current one resolves (an inline dispatch would be
+    // re-entrant on the same entity), never a re-entrant mutation of the same
+    // instance.
+    if decl.stacks_to_at > 0 && stacks >= decl.stacks_to_at && !decl.stacks_to.trim().is_empty() {
+        ctx.defer_apply_status(ev.target, decl.stacks_to.clone(), 0);
+    }
     HandlerAction::Continue
+}
+
+/// The application chance: `potency − per_pt × (resist − 10)`, clamped to
+/// [`STATUS_CHANCE_MIN`, `STATUS_CHANCE_MAX`]. A d100 roll of this value or
+/// under applies the status.
+pub fn application_chance(potency: i64, resist: i64, per_pt: i64) -> i64 {
+    (potency - per_pt * (resist - 10)).clamp(STATUS_CHANCE_MIN, STATUS_CHANCE_MAX)
+}
+
+/// The target's value in the status's resist attribute; entities without
+/// `Attributes` resist as the neutral 10.
+fn resist_value(ctx: &SimContext, target: Entity, stat: ResistStat) -> i64 {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    let Some(attrs) = broker.typed_part::<Attributes>(target, &PartTypeId::new(PART_ATTRIBUTES))
+    else {
+        return 10;
+    };
+    match stat {
+        ResistStat::None => 10,
+        ResistStat::Toughness => attrs.toughness,
+        ResistStat::Will => attrs.will,
+    }
+}
+
+/// The effective duration: `base × (100 − 2 × max(0, Toughness − 10)) / 100`
+/// floored, never below a quarter of the base, and only when the status
+/// declares `toughness_shortens`. A permanent marker (`-1`) is never
+/// shortened.
+fn effective_duration(ctx: &SimContext, target: Entity, decl: &Status) -> i64 {
+    if decl.duration < 0 || !decl.toughness_shortens {
+        return decl.duration;
+    }
+    let toughness = resist_value(ctx, target, ResistStat::Toughness);
+    let factor = (100 - TOUGHNESS_SHORTEN_PER_PT * (toughness - 10).max(0)).clamp(25, 100);
+    (decl.duration.saturating_mul(factor) / 100).max(decl.duration / 4)
+}
+
+/// The `status_per_pt` value from the loaded `Tuning_Combat` table, falling
+/// back to [`STATUS_PER_PT_DEFAULT`] when the table or key is absent.
+fn resist_per_pt(library: &BlueprintLibrary) -> i64 {
+    let Some(bp) = library.get("Tuning_Combat") else {
+        return STATUS_PER_PT_DEFAULT;
+    };
+    let Some(cfg) = bp.part("Tuning") else {
+        return STATUS_PER_PT_DEFAULT;
+    };
+    let Ok(tuning) = parse_part::<crate::kinds::Tuning>("Tuning", cfg) else {
+        return STATUS_PER_PT_DEFAULT;
+    };
+    match tuning.values.get(STATUS_PER_PT_KEY) {
+        Some(crate::kinds::TuningValue::Int(n)) => *n,
+        _ => STATUS_PER_PT_DEFAULT,
+    }
 }
 
 /// Advance every status on `entity` by `dt` game-time units, firing
@@ -960,6 +1219,47 @@ pub fn elapse_statuses(ctx: &mut SimContext, entity: Entity, dt: i64) -> Vec<Str
         });
     }
     expired
+}
+
+/// Advance every status store in the world by `dt` game-time units, in
+/// deterministic (entity id) order, firing one [`StatusExpired`] per
+/// expiration. The scheduler calls this once per turn resolution, before the
+/// turn-start hook, with `dt = now − previous resolution`.
+///
+/// Ordering inside the store is (status id sorted, then application order);
+/// entity order is ascending entity id. No RNG is consumed, so status elapse
+/// can never shift a combat draw.
+pub fn elapse_all(ctx: &mut SimContext, dt: i64) -> usize {
+    if dt <= 0 {
+        return 0;
+    }
+    let entities = {
+        let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+        broker.entities_with_part(PART_STATUS_EFFECTS)
+    };
+    let mut expired = 0;
+    for entity in entities {
+        expired += elapse_statuses(ctx, entity, dt).len();
+    }
+    expired
+}
+
+/// Whether `entity` is under a live `stun` control status: its scheduled
+/// actions become waits (no skip credit is consumed — the state lasts as long
+/// as the status does).
+pub fn stun_active(ctx: &SimContext, entity: Entity) -> bool {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
+        .is_some_and(|store| store.stun_active())
+}
+
+/// The live HP floor for `entity` (`0` = none).
+pub fn hp_floor(ctx: &SimContext, entity: Entity) -> i64 {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
+        .map_or(0, |store| store.hp_floor())
 }
 
 /// The scheduler's stagger seam: consume one skip-turn credit from `entity`'s
@@ -1010,6 +1310,23 @@ parts.Effect  = { applies = ["Status_Staggered"], push = 1, script = "" }
 parts.Status    = { name = "Staggered", duration = 100, stacking = "refresh",
                     tags = ["harmful", "control"] }
 parts.Modifiers = { skip_turns = 1 }
+
+[Status_Chilled]
+parts.Status    = { name = "Chilled", duration = 500, stacking = "refresh",
+                    max_stacks = 5, stacks_to = "Status_Frozen", stacks_to_at = 5,
+                    resist_stat = "toughness", tags = ["harmful"] }
+parts.Modifiers = { speed_pct = 90 }
+
+[Status_Frozen]
+parts.Status    = { name = "Frozen", duration = 300, stacking = "refresh",
+                    resist_stat = "toughness", toughness_shortens = true,
+                    tags = ["harmful", "control"] }
+parts.Modifiers = { stun = 1 }
+
+[Status_Blinded]
+parts.Status    = { name = "Blinded", duration = 300, stacking = "refresh",
+                    resist_stat = "will", tags = ["harmful"] }
+parts.Modifiers = { accuracy = -30 }
 "##,
         )
     }
@@ -1021,10 +1338,16 @@ parts.Modifiers = { skip_turns = 1 }
 
     /// A context over the demo room with the native effect runtime installed.
     fn effects_context() -> SimContext {
+        effects_context_seeded(42)
+    }
+
+    /// A context over the demo room with the native effect runtime installed,
+    /// on an explicit seed (the named streams fork from it).
+    fn effects_context_seeded(seed: u64) -> SimContext {
         let mut ctx = SimContext::new(
             EntityBroker::new(),
             crate::zone::tests::demo_zone(20, 10),
-            SimRng::from_seed(42),
+            SimRng::from_seed(seed),
         );
         install_native_effects(&mut ctx, fixture_library());
         ctx
@@ -1225,6 +1548,8 @@ parts.Modifiers = { skip_turns = 1 }
         ctx.dispatch(ApplyStatus {
             target: e,
             status: "Status_Staggered".into(),
+            potency: 0,
+            value: 0,
         })
         .unwrap();
         let expired = elapse_statuses(&mut ctx, e, 100);
@@ -1617,6 +1942,8 @@ parts.Modifiers = { skip_turns = 1 }
         ctx.dispatch(ApplyStatus {
             target: e,
             status: "Status_Staggered".into(),
+            potency: 0,
+            value: 0,
         })
         .unwrap();
         assert!(
@@ -1768,5 +2095,329 @@ parts.Modifiers = { skip_turns = 1 }
             .unwrap()
             .clone();
         assert_eq!((pool.max, pool.recharge, pool.charges), (3, 1200, 3));
+    }
+
+    // ------------------------------------------------------------------
+    // status schema, application formulas and stack counting
+    // ------------------------------------------------------------------
+
+    fn store_of(ctx: &SimContext, entity: Entity) -> StatusEffects {
+        ctx.broker
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn set_attributes(ctx: &mut SimContext, entity: Entity, toughness: i64, will: i64) {
+        ctx.broker
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert_part(
+                entity,
+                PART_ATTRIBUTES,
+                Box::new(Attributes {
+                    might: 10,
+                    agility: 10,
+                    toughness,
+                    will,
+                    intellect: 10,
+                }),
+            )
+            .unwrap();
+    }
+
+    fn apply(ctx: &mut SimContext, target: Entity, status: &str, potency: i64) {
+        ctx.dispatch(ApplyStatus {
+            target,
+            status: status.to_string(),
+            potency,
+            value: 0,
+        })
+        .unwrap();
+    }
+
+    /// The first d100 the named `status` stream of a fresh `seed` context
+    /// yields (the context forks it lazily on first use, exactly like this).
+    fn first_status_roll(seed: u64) -> i64 {
+        let mut parent = SimRng::from_seed(seed);
+        let mut stream = parent.fork(crate::events::stream_label_hash(STATUS_STREAM_LABEL));
+        i64::from(stream.below(100)) + 1
+    }
+
+    /// The first seed whose `status` stream opens on a roll accepted by
+    /// `predicate` — pins a deterministic pass/fail case without guessing.
+    fn seed_whose_roll(predicate: impl Fn(i64) -> bool) -> u64 {
+        (0..10_000u64)
+            .find(|seed| predicate(first_status_roll(*seed)))
+            .expect("a matching seed exists in the searched range")
+    }
+
+    #[test]
+    fn status_declaration_carries_counting_resistance_and_control_fields() {
+        let lib = fixture_library();
+        let lib = lib.read().unwrap_or_else(|p| p.into_inner());
+        let bp = lib.get("Status_Chilled").unwrap();
+        let st: Status = bp.part("Status").unwrap().clone().try_into().unwrap();
+        assert_eq!(st.duration, 500);
+        assert_eq!(st.max_stacks, 5);
+        assert_eq!(st.stacks_to, "Status_Frozen");
+        assert_eq!(st.stacks_to_at, 5);
+        assert_eq!(st.resist_stat, ResistStat::Toughness);
+        assert!(!st.toughness_shortens);
+        st.validate().expect("declared counting status is valid");
+
+        let frozen: Status = lib
+            .get("Status_Frozen")
+            .unwrap()
+            .part("Status")
+            .unwrap()
+            .clone()
+            .try_into()
+            .unwrap();
+        assert!(frozen.toughness_shortens);
+
+        // Control fields are carried but never applied to a stat base.
+        let m: Modifiers = toml_parse(r#"{ stun = 1, hp_floor = 1 }"#);
+        assert_eq!(m.stun(), 1);
+        assert_eq!(m.hp_floor(), 1);
+        assert_eq!(m.apply(120), 120);
+    }
+
+    #[test]
+    fn malformed_status_declarations_fail_closed() {
+        let mut toml =
+            String::from("payload = { name = \"Bad\", duration = 100, stacking = \"refresh\"");
+        toml.push_str(", max_stacks = -1 }\n");
+        let value: toml::Value = toml::from_str(&toml).unwrap();
+        let payload = value.get("payload").unwrap().clone();
+        let st: Status = payload.try_into().unwrap();
+        assert!(st.validate().is_err(), "negative max_stacks must reject");
+
+        // stacks_to_at without a follow-up id is a half-declared threshold.
+        let value: toml::Value = toml::from_str(
+            "payload = { name = \"Bad\", duration = 100, stacking = \"refresh\", stacks_to_at = 3 }\n",
+        )
+        .unwrap();
+        let payload = value.get("payload").unwrap().clone();
+        let st: Status = payload.try_into().unwrap();
+        assert!(
+            st.validate().is_err(),
+            "threshold without an id must reject"
+        );
+
+        // A duration below -1 is not a valid window.
+        let value: toml::Value =
+            toml::from_str("payload = { name = \"Bad\", duration = -7, stacking = \"refresh\" }\n")
+                .unwrap();
+        let payload = value.get("payload").unwrap().clone();
+        let st: Status = payload.try_into().unwrap();
+        assert!(st.validate().is_err(), "negative duration must reject");
+
+        // The resolver cancels a malformed declaration (no store, no event).
+        let vfs = MemVfs::new().with(
+            "blueprints/bad.toml",
+            r##"
+[Status_Bad]
+parts.Status = { name = "Bad", duration = 100, stacking = "refresh", max_stacks = -1 }
+"##,
+        );
+        let registry = full_registry();
+        let lib = BlueprintLibrary::load(&vfs, &registry).expect("fixture library");
+        let mut ctx = SimContext::new(
+            EntityBroker::new(),
+            crate::zone::tests::demo_zone(20, 10),
+            SimRng::from_seed(5),
+        );
+        install_native_effects(&mut ctx, Arc::new(RwLock::new(lib)));
+        let e = spawn(&mut ctx);
+        assert!(matches!(
+            ctx.dispatch(ApplyStatus {
+                target: e,
+                status: "Status_Bad".into(),
+                potency: 0,
+                value: 0,
+            })
+            .unwrap(),
+            EventOutcome::Cancelled { .. }
+        ));
+        assert!(!store_of(&ctx, e).has("Status_Bad"));
+    }
+
+    #[test]
+    fn application_chance_formula_clamps() {
+        // 70 potency vs a neutral 10 Will: no resistance term.
+        assert_eq!(application_chance(70, 10, 2), 70);
+        // Will 20 removes 10 points per point above 10 (2 per point).
+        assert_eq!(application_chance(70, 20, 2), 50);
+        // Floor: 5 (a 20% application is fully resisted).
+        assert_eq!(application_chance(20, 20, 2), 5);
+        // Ceiling: 95 (a 120% application is never certain).
+        assert_eq!(application_chance(120, 10, 2), 95);
+    }
+
+    #[test]
+    fn potency_application_rolls_on_the_named_status_stream() {
+        // A seed whose first status roll is accepted at chance 70.
+        let hit_seed = seed_whose_roll(|roll| roll <= 70);
+        let mut ctx = effects_context_seeded(hit_seed);
+        let target = spawn(&mut ctx);
+        set_attributes(&mut ctx, target, 10, 10);
+        apply(&mut ctx, target, "Status_Blinded", 70);
+        assert!(
+            store_of(&ctx, target).has("Status_Blinded"),
+            "roll {} <= 70 applies",
+            first_status_roll(hit_seed)
+        );
+
+        // The same seed reproduces exactly; a different seed can resist.
+        let miss_seed = seed_whose_roll(|roll| roll > 5);
+        let mut ctx = effects_context_seeded(miss_seed);
+        let target = spawn(&mut ctx);
+        set_attributes(&mut ctx, target, 10, 30);
+        apply(&mut ctx, target, "Status_Blinded", 20);
+        assert_eq!(application_chance(20, 30, 2), 5);
+        assert!(
+            !store_of(&ctx, target).has("Status_Blinded"),
+            "roll {} > 5 resists",
+            first_status_roll(miss_seed)
+        );
+        // A resisted application consumes no other stream and stores nothing.
+        assert!(!store_of(&ctx, target).has("Status_Blinded"));
+    }
+
+    #[test]
+    fn status_roll_never_shifts_the_combat_stream() {
+        let seed = seed_whose_roll(|roll| roll <= 70);
+        let mut with_status = effects_context_seeded(seed);
+        let target = spawn(&mut with_status);
+        set_attributes(&mut with_status, target, 10, 10);
+        let mut control = effects_context_seeded(seed);
+
+        let before_a: Vec<u32> = (0..3)
+            .map(|_| with_status.stream("combat").next_u32())
+            .collect();
+        let before_b: Vec<u32> = (0..3)
+            .map(|_| control.stream("combat").next_u32())
+            .collect();
+        assert_eq!(before_a, before_b);
+
+        apply(&mut with_status, target, "Status_Blinded", 70);
+
+        let next_a = with_status.stream("combat").next_u32();
+        let next_b = control.stream("combat").next_u32();
+        assert_eq!(
+            next_a, next_b,
+            "a status roll draws only the named status stream"
+        );
+    }
+
+    #[test]
+    fn toughness_shortens_the_frozen_window_with_a_quarter_floor() {
+        let mut ctx = effects_context();
+        let target = spawn(&mut ctx);
+
+        // Toughness 10: the authored window stands.
+        set_attributes(&mut ctx, target, 10, 10);
+        apply(&mut ctx, target, "Status_Frozen", 0);
+        assert_eq!(
+            store_of(&ctx, target).instances("Status_Frozen")[0].duration_remaining,
+            300
+        );
+
+        // Toughness 30 removes 40%: 300 * 60 / 100 = 180.
+        let tough = spawn(&mut ctx);
+        set_attributes(&mut ctx, tough, 30, 10);
+        apply(&mut ctx, tough, "Status_Frozen", 0);
+        assert_eq!(
+            store_of(&ctx, tough).instances("Status_Frozen")[0].duration_remaining,
+            180
+        );
+
+        // Very high Toughness floors at a quarter of the base.
+        let rocky = spawn(&mut ctx);
+        set_attributes(&mut ctx, rocky, 60, 10);
+        apply(&mut ctx, rocky, "Status_Frozen", 0);
+        assert_eq!(
+            store_of(&ctx, rocky).instances("Status_Frozen")[0].duration_remaining,
+            75
+        );
+    }
+
+    #[test]
+    fn chilled_stacks_add_in_percent_space_and_freeze_at_the_threshold() {
+        let mut ctx = effects_context();
+        let target = spawn(&mut ctx);
+        let spotted = Rc::new(RefCell::new(Vec::new()));
+        let sink = spotted.clone();
+        ctx.register_observer::<StatusApplied>(LATE, move |_, ev| {
+            if ev.status == "Status_Chilled" {
+                sink.borrow_mut().push(ev.stacks);
+            }
+        });
+
+        for n in 1..=5 {
+            apply(&mut ctx, target, "Status_Chilled", 0);
+            let store = store_of(&ctx, target);
+            assert_eq!(store.stacks("Status_Chilled"), n, "stack counter");
+            assert_eq!(
+                store.instances("Status_Chilled")[0].duration_remaining,
+                500,
+                "refresh resets the window on every stack"
+            );
+            assert!(
+                n == 5 || !store.stun_active(),
+                "Chilled alone never freezes before the threshold; live: {:?}",
+                store.statuses().cloned().collect::<Vec<_>>()
+            );
+        }
+
+        assert_eq!(spotted.borrow().clone(), vec![1, 2, 3, 4, 5]);
+        let store = store_of(&ctx, target);
+        assert!(
+            store.has("Status_Chilled"),
+            "the chilled instance stays live under the freeze"
+        );
+        assert!(store.has("Status_Frozen"), "five stacks apply Frozen");
+        assert!(store.stun_active(), "Frozen's stun control is live");
+        assert_eq!(store.hp_floor(), 0);
+    }
+
+    #[test]
+    fn blind_applies_a_flat_accuracy_modifier() {
+        let mut ctx = effects_context();
+        let target = spawn(&mut ctx);
+        apply(&mut ctx, target, "Status_Blinded", 0);
+        let store = store_of(&ctx, target);
+        assert_eq!(store.stacks("Status_Blinded"), 1);
+        let m = store.instances("Status_Blinded")[0]
+            .modifiers
+            .get("accuracy")
+            .expect("accuracy modifier");
+        assert_eq!(m.add, -30);
+        assert_eq!(
+            crate::recompute::apply_status_modifiers(75, &store, "accuracy"),
+            45
+        );
+    }
+
+    #[test]
+    fn permanent_marker_never_elapses() {
+        let mut ctx = effects_context();
+        let target = spawn(&mut ctx);
+        // The grant-time marker shape: duration -1, never a ticking window.
+        {
+            let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+            let mut store = StatusEffects::new();
+            store.apply_counting("Status_Marker", -1, Stacking::Refresh, &[], mods(), 0, 0);
+            broker
+                .insert_part(target, PART_STATUS_EFFECTS, Box::new(store))
+                .unwrap();
+        }
+        for _ in 0..10 {
+            assert!(elapse_statuses(&mut ctx, target, 1000).is_empty());
+        }
+        assert!(store_of(&ctx, target).has("Status_Marker"));
     }
 }

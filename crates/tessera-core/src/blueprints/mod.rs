@@ -920,8 +920,8 @@ parts.Tuning = { base_hit = 50, crit_pct = { pct = 150 }, speed_table = [50, 90,
     #[test]
     fn six_kind_parts_load_and_read_back_typed() {
         use crate::kinds::{
-            Ability, AbilityKind, AbilityTarget, Item, Quest, Skill, Stacking, Status, Tuning,
-            TuningValue,
+            Ability, AbilityKind, AbilityTarget, Item, Quest, ResistStat, Skill, Stacking, Status,
+            Tuning, TuningValue,
         };
 
         let r = kind_registry();
@@ -995,6 +995,11 @@ parts.Tuning = { base_hit = 50, crit_pct = { pct = 150 }, speed_table = [50, 90,
                 duration: 100,
                 stacking: Stacking::Refresh,
                 tags: vec!["harmful".into()],
+                max_stacks: 0,
+                stacks_to: String::new(),
+                stacks_to_at: 0,
+                resist_stat: ResistStat::None,
+                toughness_shortens: false,
             })
         );
 

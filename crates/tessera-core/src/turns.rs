@@ -253,6 +253,10 @@ pub enum TurnError {
 pub struct Scheduler {
     clock: u64,
     actors: BTreeMap<Entity, ActorEnergy>,
+    /// Clock value at which statuses were last elapsed. Turns elapse by the
+    /// delta since this point, so durations are absolute game-time windows
+    /// regardless of how far the energy clock jumps between resolutions.
+    status_clock: u64,
 }
 
 impl Default for Scheduler {
@@ -266,15 +270,19 @@ impl Scheduler {
         Self {
             clock: 0,
             actors: BTreeMap::new(),
+            status_clock: 0,
         }
     }
 
     /// Reconstruct a scheduler from a saved snapshot: the exact clock plus the
     /// `(entity, energy, speed)` actor set. Energy/speed are the state of
     /// record, so a loaded world resumes exactly where the saved one stopped.
+    /// The status clock starts at the saved clock, so a load never re-elapses
+    /// an interval the saved statuses already absorbed.
     pub fn restore(clock: u64, actors: Vec<(Entity, ActorEnergy)>) -> Self {
         let mut s = Self::new();
         s.clock = clock;
+        s.status_clock = clock;
         for (e, energy) in actors {
             s.actors.insert(e, energy);
         }
@@ -417,6 +425,15 @@ impl Scheduler {
         // The scheduler publishes its tick first so a wind-up started by this
         // turn is stamped with the turn's own clock value.
         ctx.set_clock(self.clock);
+
+        // Status durations are absolute game-time windows: elapse every live
+        // status store by the clock delta since the previous resolution,
+        // before the turn-start hook and the skip/wind-up seams read it.
+        let dt = self.clock.saturating_sub(self.status_clock);
+        self.status_clock = self.clock;
+        if dt > 0 {
+            crate::effects::elapse_all(ctx, i64::try_from(dt).unwrap_or(i64::MAX));
+        }
         ctx.dispatch(ActorTurnStart { actor })?;
 
         let mut action = action;
@@ -429,6 +446,21 @@ impl Scheduler {
         if consume_skip_turn(ctx, actor) {
             if let Some(p) = ctx.take_pending_windup(actor) {
                 let reason = WindupReason::Staggered;
+                ctx.dispatch(WindupInterrupted {
+                    actor,
+                    ability: p.ability,
+                    reason,
+                })?;
+                windup = Some(WindupTurn::Interrupted(reason));
+            }
+            action = TurnAction::Wait;
+            cancelled = false;
+        } else if crate::effects::stun_active(ctx, actor) {
+            // A live `stun` control status makes every scheduled action a
+            // wait: the actor cannot act, but no skip credit is consumed and
+            // the control state lasts as long as the status does.
+            if let Some(p) = ctx.take_pending_windup(actor) {
+                let reason = WindupReason::Stunned;
                 ctx.dispatch(WindupInterrupted {
                     actor,
                     ability: p.ability,

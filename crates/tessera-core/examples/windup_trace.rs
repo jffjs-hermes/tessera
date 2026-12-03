@@ -189,10 +189,11 @@ fn main() {
     println!("scenario 1: charges after completion = {charges} (started 2)\n");
 
     // 2. Stagger interrupt: the winder's next turn is consumed by the stagger,
-    //    which ends the telegraph without resolving it.
+    //    which ends the telegraph without resolving it. The winder runs at
+    //    speed 150 so its next turn lands inside the 100 GT stagger window.
     let mut w = world();
     let mut sched = Scheduler::new();
-    sched.add_actor(w.actor, ActorEnergy::at_threshold(100));
+    sched.add_actor(w.actor, ActorEnergy::at_threshold(150));
     sched.advance_until_ready().unwrap();
     sched
         .take_turn(
@@ -205,6 +206,8 @@ fn main() {
         .dispatch(ApplyStatus {
             target: w.actor,
             status: "Status_Staggered".into(),
+            potency: 0,
+            value: 0,
         })
         .expect("stagger");
     sched.advance_until_ready().unwrap();

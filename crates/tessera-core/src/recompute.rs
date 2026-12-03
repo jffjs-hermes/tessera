@@ -48,8 +48,13 @@ pub fn invariant_clamp(stat: DerivedStat, value: i64) -> i64 {
 /// order : every `add` across live instances, then every
 /// `pct` (integer math, truncation toward zero — the fixed `Modifiers::apply`
 /// convention, not Luau floor division). Iteration is deterministic: status
-/// id sorted, then instance application order. Returns the post-modifier
-/// value (unclamped).
+/// id sorted, then instance application order.
+///
+/// Stack counting: an `add` step contributes `add × stacks`; a `pct` step
+/// contributes as **one** step of `100 + stacks × (pct − 100)` (additive
+/// percent space — two 90% stacks give ×80, not ×81). A non-counting
+/// instance has `stacks = 1` and reproduces the plain behavior bit-for-bit.
+/// Returns the post-modifier value (unclamped).
 pub fn apply_status_modifiers(base: i64, effects: &StatusEffects, stat: &str) -> i64 {
     let mut value = base;
     // Phase one: every add, in (status id, instance) order — adds commute,
@@ -58,19 +63,20 @@ pub fn apply_status_modifiers(base: i64, effects: &StatusEffects, stat: &str) ->
     for status in effects.statuses() {
         for instance in effects.instances(status) {
             if let Some(m) = instance.modifiers.get(stat) {
-                value += m.add;
+                value += m.add * instance.stacks;
             }
         }
     }
-    // Phase two: every pct, same deterministic order. Each pct step applies
-    // to the running value (two 90% stacks: 120 -> 108 -> 97), matching the
-    //  worked example exactly.
+    // Phase two: every pct, same deterministic order. Each instance is one
+    // step: the stack-scaled full percent applied to the running value (one
+    // 90% stack: 120 -> 108; one two-stack Chilled: 120 -> 96).
     for status in effects.statuses() {
         for instance in effects.instances(status) {
             if let Some(m) = instance.modifiers.get(stat)
                 && m.pct != 0
             {
-                value = value.saturating_mul(m.pct) / 100;
+                let pct = 100 + instance.stacks * (m.pct - 100);
+                value = value.saturating_mul(pct) / 100;
             }
         }
     }
@@ -222,6 +228,57 @@ mod tests {
         // numbers; truncation between pct steps is load-bearing).
         let effects = effects_with(&[&[("speed", 0, 90)], &[("speed", 0, 90)]]);
         assert_eq!(apply_status_modifiers(120, &effects, "speed"), 97);
+    }
+
+    /// One count-capable instance applied `stacks` times (refresh policy).
+    fn stacked(entries: &[(&str, i64, i64)], stacks: i64) -> StatusEffects {
+        let mut effects = StatusEffects::new();
+        for _ in 0..stacks {
+            effects.apply_counting(
+                "Status_Chilled",
+                500,
+                Stacking::Refresh,
+                &[],
+                mods(entries),
+                5,
+                0,
+            );
+        }
+        effects
+    }
+
+    #[test]
+    fn stacked_percent_is_additive_space_not_compounding() {
+        // One stack: 120 * 90 / 100 = 108.
+        assert_eq!(
+            apply_status_modifiers(120, &stacked(&[("speed", 0, 90)], 1), "speed"),
+            108
+        );
+        // Two stacks: 120 * (100 + 2 * (90 - 100)) / 100 = 120 * 80 / 100 = 96
+        // — the prototype's `sp * (100 - 10 * ch) // 100`, never 108*90/100.
+        assert_eq!(
+            apply_status_modifiers(120, &stacked(&[("speed", 0, 90)], 2), "speed"),
+            96
+        );
+        // Five stacks: 120 * 50 / 100 = 60.
+        assert_eq!(
+            apply_status_modifiers(120, &stacked(&[("speed", 0, 90)], 5), "speed"),
+            60
+        );
+    }
+
+    #[test]
+    fn stacked_additive_steps_scale_with_the_stack_counter() {
+        // Two stacks of `add = 10` contribute 20, not 10.
+        assert_eq!(
+            apply_status_modifiers(120, &stacked(&[("speed", 10, 0)], 2), "speed"),
+            140
+        );
+        // A single stack reproduces the plain pipeline bit-for-bit.
+        assert_eq!(
+            apply_status_modifiers(120, &stacked(&[("speed", 10, 90)], 1), "speed"),
+            117
+        );
     }
 
     #[test]
