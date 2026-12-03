@@ -39,10 +39,14 @@ use thiserror::Error;
 use crate::blueprints::BlueprintLibrary;
 use crate::ecs::{EntityBroker, PartError, PartRegistry, PartTypeId};
 use crate::events::{
-    ApplyStatus, DamageSource, HandlerAction, LATE, Move, NORMAL, Point, SimContext, StatusApplied,
-    StatusExpired, TakeDamage, TileEntry, UseAbility,
+    ApplyStatus, DamageSource, Death, HandlerAction, LATE, Move, NORMAL, Point, SimContext,
+    StatusApplied, StatusExpired, TakeDamage, TileEntry, UseAbility,
 };
 use crate::kinds::Stacking;
+use crate::windup::{
+    PART_WINDUP, PendingWindup, WindUp, WindupCancelled, WindupCompleted, WindupReason,
+    WindupStarted,
+};
 
 // ---------------------------------------------------------------------------
 // Part names
@@ -567,6 +571,10 @@ pub fn register_all(registry: &mut PartRegistry) -> Result<(), PartError> {
     crate::kinds::register::<Effect>(registry, PART_EFFECT)?;
     crate::kinds::register::<Modifiers>(registry, PART_MODIFIERS)?;
     crate::kinds::register::<StatusEffects>(registry, PART_STATUS_EFFECTS)?;
+    // The telegraphed-ability declaration: a dynamic part so a blueprint may
+    // carry `parts.WindUp` (the resolver reads it; nothing is stamped on the
+    // entity).
+    crate::kinds::register::<crate::windup::WindUp>(registry, crate::windup::PART_WINDUP)?;
     Ok(())
 }
 
@@ -676,6 +684,25 @@ pub fn install_native_effects(ctx: &mut SimContext, library: Arc<RwLock<Blueprin
     ctx.register::<UseAbility>(NORMAL, move |ctx, ev| {
         resolve_use_ability(ctx, ev, &use_lib)
     });
+    // The scheduler dispatches `WindupCompleted` on the telegraph's completion
+    // turn; the runtime commits the resource and the declarative resolution
+    // there (the start turn commits nothing).
+    let completed_lib = library.clone();
+    ctx.register::<WindupCompleted>(NORMAL, move |ctx, ev| {
+        resolve_ability_now(ctx, ev.actor, &ev.ability, ev.target, &completed_lib)
+    });
+    // Death cancels a pending telegraph: the observer runs LATE, while the
+    // entity is still alive and before the scheduler removes the actor, so the
+    // `WindupCancelled` dispatch is legal. Nothing was spent, nothing refunds.
+    ctx.register_observer::<Death>(LATE, |ctx, ev| {
+        if let Some(p) = ctx.take_pending_windup(ev.target) {
+            let _ = ctx.dispatch(WindupCancelled {
+                actor: ev.target,
+                ability: p.ability,
+                reason: WindupReason::Death,
+            });
+        }
+    });
     ctx.register::<ApplyStatus>(NORMAL, move |ctx, ev| {
         resolve_apply_status(ctx, ev, &library)
     });
@@ -698,21 +725,74 @@ pub fn install_native_effects(ctx: &mut SimContext, library: Arc<RwLock<Blueprin
 
 /// `UseAbility { user, ability, target }`:
 ///
-/// 1. resource path — resolve the ability blueprint, spend one charge from
-///    the user's pool (stamped by [`grant_ability_resources`]); out of
-///    charges or no pool cancels the event;
-/// 2. `parts.Damage` — roll `lo..=hi` on the forked combat stream and
-///    dispatch the existing `TakeDamage` (dtype named, resolution deferred);
-/// 3. `parts.Effect` — apply each status id in declared order via
-///    `ApplyStatus`, then push the target `push` tiles away from the user
-///    through the native `Move` seam (walkability + occupancy checked).
+/// 1. telegraph path — an ability declaring `parts.WindUp` records a pending
+///    wind-up keyed by the user, dispatches `WindupStarted`, and commits
+///    **nothing** (the completion turn spends and resolves). A second use
+///    while one is pending cancels, so an actor never holds two;
+/// 2. otherwise the declarative resolution runs immediately
+///    ([`resolve_ability_now`]).
 fn resolve_use_ability(
     ctx: &mut SimContext,
     ev: &mut UseAbility,
     library: &Arc<RwLock<BlueprintLibrary>>,
 ) -> HandlerAction {
+    // Read the telegraph declaration (if any) before touching resources.
+    let windup = {
+        let lib = library.read().unwrap_or_else(|p| p.into_inner());
+        let Some(bp) = lib.get(&ev.ability) else {
+            return HandlerAction::Cancel;
+        };
+        match bp.part(PART_WINDUP) {
+            None => None,
+            Some(cfg) => match parse_part::<WindUp>(PART_WINDUP, cfg) {
+                Ok(w) => Some(w),
+                // Malformed telegraph content fails closed.
+                Err(_) => return HandlerAction::Cancel,
+            },
+        }
+    };
+
+    if let Some(windup) = windup {
+        if ctx.pending_windup(ev.user).is_some() {
+            // No duplicate pending wind-up: the new use cancels.
+            return HandlerAction::Cancel;
+        }
+        let started = ctx.start_windup(
+            ev.user,
+            PendingWindup {
+                ability: ev.ability.clone(),
+                target: ev.target,
+                at: None,
+                started_at: ctx.clock(),
+                duration: windup.duration,
+            },
+        );
+        if !started {
+            return HandlerAction::Cancel;
+        }
+        let _ = ctx.dispatch(WindupStarted {
+            actor: ev.user,
+            ability: ev.ability.clone(),
+            target: ev.target,
+        });
+        return HandlerAction::Continue;
+    }
+
+    resolve_ability_now(ctx, ev.user, &ev.ability, ev.target, library)
+}
+
+/// The declarative ability resolution: commit the resource, roll
+/// `parts.Damage` on the forked combat stream, apply `parts.Effect` statuses in
+/// declared order, and push the target through the native `Move` seam.
+fn resolve_ability_now(
+    ctx: &mut SimContext,
+    user: Entity,
+    ability: &str,
+    target: Entity,
+    library: &Arc<RwLock<BlueprintLibrary>>,
+) -> HandlerAction {
     let lib = library.read().unwrap_or_else(|p| p.into_inner());
-    let Some(bp) = lib.get(&ev.ability) else {
+    let Some(bp) = lib.get(ability) else {
         return HandlerAction::Cancel;
     };
 
@@ -721,7 +801,7 @@ fn resolve_use_ability(
     // broker write guard); a missing or empty pool cancels the event.
     let spent = {
         let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
-        let Some(pool) = broker.typed_part_mut::<Charges>(ev.user, &PartTypeId::new(PART_CHARGES))
+        let Some(pool) = broker.typed_part_mut::<Charges>(user, &PartTypeId::new(PART_CHARGES))
         else {
             return HandlerAction::Cancel;
         };
@@ -743,7 +823,7 @@ fn resolve_use_ability(
         let span = ((dmg.hi - dmg.lo) + 1).max(1) as u32;
         let amount = dmg.lo + i64::from(stream.below(span));
         let _ = ctx.dispatch(TakeDamage {
-            target: ev.target,
+            target,
             amount: i32::try_from(amount).unwrap_or(i32::MAX),
             source: DamageSource::Attack,
             dtype: dmg.dtype,
@@ -757,16 +837,16 @@ fn resolve_use_ability(
         };
         for status in &eff.applies {
             let _ = ctx.dispatch(ApplyStatus {
-                target: ev.target,
+                target,
                 status: status.clone(),
             });
         }
         if eff.push > 0
-            && let Some(to) = resolve_push_dest(ctx, ev.user, ev.target, eff.push)
-            && let Some(from) = ctx.position(ev.target)
+            && let Some(to) = resolve_push_dest(ctx, user, target, eff.push)
+            && let Some(from) = ctx.position(target)
         {
             let _ = ctx.dispatch(Move {
-                actor: ev.target,
+                actor: target,
                 from: Point::new(from.x, from.y),
                 to,
             });
@@ -1658,7 +1738,8 @@ parts.Modifiers = { skip_turns = 1 }
                 "Derived",
                 "Effect",
                 "Modifiers",
-                "StatusEffects"
+                "StatusEffects",
+                "WindUp"
             ]
         );
         for name in names {

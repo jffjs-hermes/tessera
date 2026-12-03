@@ -233,6 +233,11 @@ pub struct SimContext {
     /// its own observer lines, matching the declared ordering.
     /// Entities are flushed in queue order (deterministic).
     pending_recompute: Vec<Entity>,
+    /// The scheduler-published tick of the turn currently resolving (see
+    /// [`crate::windup`]).
+    pub(crate) clock: u64,
+    /// Pending telegraphed wind-ups keyed by actor, in entity-id order.
+    pub(crate) pending_windups: BTreeMap<Entity, crate::windup::PendingWindup>,
 }
 
 impl SimContext {
@@ -253,6 +258,8 @@ impl SimContext {
             streams: BTreeMap::new(),
             bus: EventBus::default(),
             pending_recompute: Vec::new(),
+            clock: 0,
+            pending_windups: BTreeMap::new(),
         }
     }
 

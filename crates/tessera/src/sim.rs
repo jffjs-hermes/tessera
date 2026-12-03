@@ -939,6 +939,12 @@ impl Sim {
             streams: self.ctx.streams().clone(),
             player_turns: self.player_turns,
             facing: self.facing,
+            pending_windups: self
+                .ctx
+                .pending_windups()
+                .iter()
+                .map(|(e, p)| (e.to_bits().get(), p.clone()))
+                .collect(),
         })
     }
 
@@ -1015,6 +1021,14 @@ impl Sim {
         // Restore every named stream exactly where it stood, so a save taken
         // mid-fight resumes combat draws from the same point.
         ctx.restore_streams(data.streams.clone());
+        // Restore pending telegraphed wind-ups exactly: the entry carries the
+        // start tick and duration, so a save taken mid-telegraph completes on
+        // the same turn after a load.
+        ctx.restore_pending_windups(data.pending_windups.clone())
+            .map_err(|e| SaveError::PartRestore {
+                name: "PendingWindup".into(),
+                msg: e.to_string(),
+            })?;
         let event_lines = Arc::new(Mutex::new(Vec::new()));
         install_default_handlers(&mut ctx, bridge.as_ref(), event_lines.clone());
         let recompute_handler =
@@ -1887,6 +1901,45 @@ fn install_event_logging(ctx: &mut SimContext, event_lines: Arc<Mutex<Vec<String
             "EVENT ApplyStatus target={} status={}",
             entity_to_id(ev.target),
             ev.status
+        ));
+    });
+    // The telegraphed wind-up lifecycle: one deterministic line per event, so a
+    // headless demo's trace shows the start, completion and any interrupt or
+    // cancellation in causal order.
+    let sink = event_lines.clone();
+    ctx.register_observer::<tessera_core::windup::WindupStarted>(LATE, move |_ctx, ev| {
+        sink.lock().unwrap_or_else(|p| p.into_inner()).push(format!(
+            "EVENT WindupStarted actor={} ability={} target={}",
+            entity_to_id(ev.actor),
+            ev.ability,
+            entity_to_id(ev.target)
+        ));
+    });
+    let sink = event_lines.clone();
+    ctx.register_observer::<tessera_core::windup::WindupCompleted>(LATE, move |_ctx, ev| {
+        sink.lock().unwrap_or_else(|p| p.into_inner()).push(format!(
+            "EVENT WindupCompleted actor={} ability={} target={}",
+            entity_to_id(ev.actor),
+            ev.ability,
+            entity_to_id(ev.target)
+        ));
+    });
+    let sink = event_lines.clone();
+    ctx.register_observer::<tessera_core::windup::WindupInterrupted>(LATE, move |_ctx, ev| {
+        sink.lock().unwrap_or_else(|p| p.into_inner()).push(format!(
+            "EVENT WindupInterrupted actor={} ability={} reason={}",
+            entity_to_id(ev.actor),
+            ev.ability,
+            ev.reason
+        ));
+    });
+    let sink = event_lines.clone();
+    ctx.register_observer::<tessera_core::windup::WindupCancelled>(LATE, move |_ctx, ev| {
+        sink.lock().unwrap_or_else(|p| p.into_inner()).push(format!(
+            "EVENT WindupCancelled actor={} ability={} reason={}",
+            entity_to_id(ev.actor),
+            ev.ability,
+            ev.reason
         ));
     });
     // The attack-pipeline headless mapping: one line per resolution step, so a

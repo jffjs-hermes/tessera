@@ -43,7 +43,9 @@ use crate::world::RenderTile;
 /// state; a v2 save (which cannot carry gear) is rejected as
 /// `UnsupportedVersion`, the accepted pre-release policy for every new
 /// persistent part.
-pub const SAVE_FORMAT_VERSION: u32 = 3;
+/// 3 → 4: `pending_windups` joins the snapshot (a save taken mid-telegraph
+/// resumes exactly); v3 saves are rejected the same way.
+pub const SAVE_FORMAT_VERSION: u32 = 4;
 
 /// Four-byte magic that identifies a Tessera save file.
 const MAGIC: &[u8; 4] = b"TESS";
@@ -107,6 +109,12 @@ pub struct SaveData {
     pub streams: BTreeMap<String, SimRng>,
     pub player_turns: u64,
     pub facing: (i32, i32),
+    /// Pending telegraphed wind-ups as `(actor entity bits, pending)`, ordered
+    /// by entity id. A save taken mid-telegraph resumes exactly: the entry
+    /// carries the start tick and duration, so the completion turn is the same
+    /// after a load.
+    #[serde(default)]
+    pub pending_windups: Vec<(u64, crate::windup::PendingWindup)>,
 }
 
 /// A single entity's parts, snapshotted as `(part name, value)` pairs.
@@ -907,6 +915,7 @@ mod tests {
             streams: Default::default(),
             player_turns: 6,
             facing: (0, -1),
+            pending_windups: Vec::new(),
         }
     }
 
@@ -1264,16 +1273,15 @@ mod tests {
 
     #[test]
     fn v2_save_is_rejected_as_unsupported() {
-        // The second format bump: a format-2 save (pre-gear) loads as
-        // UnsupportedVersion { found: 2, supported: 3 } — rejected, not
-        // guessed at.
+        // The format-2 save (pre-gear) loads as UnsupportedVersion
+        // { found: 2, supported: 4 } — rejected, not guessed at.
         let mut bytes = save_to_bytes(&sample_data()).expect("save");
         bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
         match load_from_bytes(&bytes) {
             Err(SaveError::UnsupportedVersion { found, supported }) => {
                 assert_eq!(found, 2);
                 assert_eq!(supported, SAVE_FORMAT_VERSION);
-                assert_eq!(supported, 3, "the constant is the named bump");
+                assert_eq!(supported, 4, "the constant is the named bump");
             }
             other => panic!("expected UnsupportedVersion for v2, got {other:?}"),
         }
@@ -1367,6 +1375,7 @@ mod tests {
             streams: Default::default(),
             player_turns: 0,
             facing: (1, 0),
+            pending_windups: Vec::new(),
         };
         let restored = restore_broker(&data, &hooks).unwrap();
 
@@ -1420,6 +1429,7 @@ mod tests {
             streams: Default::default(),
             player_turns: 0,
             facing: (1, 0),
+            pending_windups: Vec::new(),
         };
         data.entities[0].parts.push((
             "FuturePart".to_string(),
