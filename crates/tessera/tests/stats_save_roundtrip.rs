@@ -281,7 +281,7 @@ fn v2_saves_are_rejected_as_unsupported_version() {
     let (sim, _bridge, _player, _goblin) = round_trip_sim(&world, broker, bridge);
 
     assert_eq!(
-        SAVE_FORMAT_VERSION, 3,
+        SAVE_FORMAT_VERSION, 4,
         "the format bump is the named constant"
     );
     let data = sim.save(&hooks).expect("save");
@@ -293,7 +293,7 @@ fn v2_saves_are_rejected_as_unsupported_version() {
     match load_from_bytes(&bytes) {
         Err(SaveError::UnsupportedVersion { found, supported }) => {
             assert_eq!(found, 2);
-            assert_eq!(supported, 3);
+            assert_eq!(supported, 4);
         }
         other => panic!("expected UnsupportedVersion for a v2 save, got {other:?}"),
     }

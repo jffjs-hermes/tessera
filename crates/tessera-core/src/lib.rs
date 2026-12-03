@@ -21,6 +21,7 @@ pub mod tiles;
 pub mod tuning;
 pub mod turns;
 pub mod vfs;
+pub mod windup;
 pub mod world;
 pub mod worldgen;
 pub mod zone;

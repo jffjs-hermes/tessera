@@ -49,6 +49,7 @@ use crate::effects::{Abilities, PART_ABILITIES, consume_skip_turn};
 use crate::events::{
     ActorTurnStart, Attack, EventError, EventOutcome, Move, Point, SimContext, UseAbility,
 };
+use crate::windup::{WindupCompleted, WindupInterrupted, WindupReason};
 
 // ---------------------------------------------------------------------------
 // Constants and the part
@@ -201,6 +202,17 @@ impl TurnAction {
     }
 }
 
+/// What the scheduler did with a telegraphed wind-up on this turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindupTurn {
+    /// This turn started a telegraph (the pending entry now exists).
+    Started,
+    /// This turn completed a due telegraph instead of the chosen action.
+    Completed,
+    /// This turn was consumed by the skip seam, dropping the telegraph.
+    Interrupted(WindupReason),
+}
+
 /// Outcome of resolving an actor's turn.
 #[derive(Clone, Debug)]
 pub struct TurnReport {
@@ -208,13 +220,16 @@ pub struct TurnReport {
     pub actor: Entity,
     /// Clock tick when the turn resolved.
     pub tick: u64,
-    /// The action performed.
+    /// The action performed (a due wind-up reports its completion as the
+    /// corresponding `UseAbility` action).
     pub action: TurnAction,
     /// Whether energy was charged (`false` only when the action event was
     /// cancelled).
     pub charged: bool,
     /// The actor's energy after charge (or unchanged if not charged).
     pub energy_after: i64,
+    /// Whether this turn started, completed or interrupted a wind-up.
+    pub windup: Option<WindupTurn>,
 }
 
 /// Failures of [`Scheduler::take_turn`] / `advance` — returned, never panicked.
@@ -399,61 +414,106 @@ impl Scheduler {
         }
 
         // Hook point: observers/AI see the turn start regardless of outcome.
+        // The scheduler publishes its tick first so a wind-up started by this
+        // turn is stamped with the turn's own clock value.
+        ctx.set_clock(self.clock);
         ctx.dispatch(ActorTurnStart { actor })?;
 
-        // A staggered actor's next scheduled action is consumed by the
-        // stagger: replace it with a Wait (the actor wastes the turn).
         let mut action = action;
-        if consume_skip_turn(ctx, actor) {
-            action = TurnAction::Wait;
-        }
+        let mut windup: Option<WindupTurn> = None;
+        let cancelled;
 
-        // Dispatch the actor's action event; a cancelled action charges nothing.
-        let cancelled = match action {
-            TurnAction::Wait => false,
-            TurnAction::MoveTo(to) => {
-                let from = match ctx.position(actor) {
-                    Some(p) => Point::new(p.x, p.y),
-                    None => return Err(TurnError::NoPosition(actor)),
-                };
-                matches!(
-                    ctx.dispatch(Move { actor, from, to })?,
-                    EventOutcome::Cancelled { .. }
-                )
+        // The skip seam runs first: a consumed turn (Staggered) collapses a
+        // pending telegraph — interrupted, nothing spent, and the wasted turn
+        // is exactly the interrupt behavior.
+        if consume_skip_turn(ctx, actor) {
+            if let Some(p) = ctx.take_pending_windup(actor) {
+                let reason = WindupReason::Staggered;
+                ctx.dispatch(WindupInterrupted {
+                    actor,
+                    ability: p.ability,
+                    reason,
+                })?;
+                windup = Some(WindupTurn::Interrupted(reason));
             }
-            TurnAction::Attack(defender) => {
-                matches!(
-                    ctx.dispatch(Attack {
-                        attacker: actor,
-                        defender,
-                    })?,
-                    EventOutcome::Cancelled { .. }
-                )
+            action = TurnAction::Wait;
+            cancelled = false;
+        } else if ctx
+            .pending_windup(actor)
+            .is_some_and(|p| p.is_due(self.clock))
+        {
+            // Completion turn: the telegraph resolves *instead of* the actor's
+            // chosen action. The native effect runtime spends the resource and
+            // resolves the declarative parts on `WindupCompleted`.
+            let p = ctx
+                .take_pending_windup(actor)
+                .expect("pending wind-up checked immediately above");
+            action = TurnAction::UseAbility { target: p.target };
+            cancelled = matches!(
+                ctx.dispatch(WindupCompleted {
+                    actor,
+                    ability: p.ability,
+                    target: p.target,
+                })?,
+                EventOutcome::Cancelled { .. }
+            );
+            if !cancelled {
+                windup = Some(WindupTurn::Completed);
             }
-            TurnAction::UseAbility { target } => {
-                // The ability id is the actor's first granted one (declared
-                // order); with no granted ability there is nothing to use and
-                // the turn cancels without charge.
-                let ability = {
-                    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
-                    broker
-                        .typed_part::<Abilities>(actor, &PartTypeId::new(PART_ABILITIES))
-                        .and_then(|a| a.list.first().cloned())
-                };
-                match ability {
-                    Some(id) => matches!(
-                        ctx.dispatch(UseAbility {
-                            user: actor,
-                            ability: id,
-                            target,
+        } else {
+            let had_pending = ctx.pending_windup(actor).is_some();
+            // Dispatch the actor's action event; a cancelled action charges
+            // nothing.
+            cancelled = match action {
+                TurnAction::Wait => false,
+                TurnAction::MoveTo(to) => {
+                    let from = match ctx.position(actor) {
+                        Some(p) => Point::new(p.x, p.y),
+                        None => return Err(TurnError::NoPosition(actor)),
+                    };
+                    matches!(
+                        ctx.dispatch(Move { actor, from, to })?,
+                        EventOutcome::Cancelled { .. }
+                    )
+                }
+                TurnAction::Attack(defender) => {
+                    matches!(
+                        ctx.dispatch(Attack {
+                            attacker: actor,
+                            defender,
                         })?,
                         EventOutcome::Cancelled { .. }
-                    ),
-                    None => true,
+                    )
                 }
+                TurnAction::UseAbility { target } => {
+                    // The ability id is the actor's first granted one (declared
+                    // order); with no granted ability there is nothing to use
+                    // and the turn cancels without charge.
+                    let ability = {
+                        let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+                        broker
+                            .typed_part::<Abilities>(actor, &PartTypeId::new(PART_ABILITIES))
+                            .and_then(|a| a.list.first().cloned())
+                    };
+                    match ability {
+                        Some(id) => matches!(
+                            ctx.dispatch(UseAbility {
+                                user: actor,
+                                ability: id,
+                                target,
+                            })?,
+                            EventOutcome::Cancelled { .. }
+                        ),
+                        None => true,
+                    }
+                }
+                TurnAction::Costed { .. } => false,
+            };
+            // A telegraphed use recorded a pending wind-up on this turn.
+            if !had_pending && !cancelled && ctx.pending_windup(actor).is_some() {
+                windup = Some(WindupTurn::Started);
             }
-            TurnAction::Costed { .. } => false,
-        };
+        }
 
         let energy = &mut self
             .actors
@@ -471,6 +531,7 @@ impl Scheduler {
             action,
             charged: !cancelled,
             energy_after,
+            windup,
         })
     }
 }

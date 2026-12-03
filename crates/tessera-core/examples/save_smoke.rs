@@ -24,6 +24,7 @@ fn sample_data(clock: u64) -> SaveData {
         streams: Default::default(),
         player_turns: 0,
         facing: (0, 0),
+        pending_windups: Vec::new(),
     }
 }
 
