@@ -427,8 +427,7 @@ fn event_order_is_deterministic_across_replays() {
         sched
             .take_turn(&mut f.ctx, f.actor, TurnAction::Wait)
             .expect("complete");
-        let out = log.borrow().clone();
-        out
+        log.borrow().clone()
     };
     let a = run();
     let b = run();
