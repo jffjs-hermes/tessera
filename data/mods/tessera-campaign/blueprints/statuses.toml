@@ -15,3 +15,26 @@ parts.Status = { name = "Status", duration = 1, stacking = "refresh" }
 inherits = "Status"
 parts.Status    = { name = "Staggered", duration = 100, stacking = "refresh", tags = ["harmful", "control"] }
 parts.Modifiers = { skip_turns = 1 }
+
+# Chilled: stacking slow. Every stack removes 10% of the target's speed
+# (additive percent space: two stacks are x80, not x81), five stacks freeze the
+# target. Duration is a game-time window; Toughness resists applications.
+[Status_Chilled]
+inherits = "Status"
+parts.Status    = { name = "Chilled", duration = 500, stacking = "refresh", max_stacks = 5, stacks_to = "Status_Frozen", stacks_to_at = 5, resist_stat = "toughness", tags = ["harmful"] }
+parts.Modifiers = { speed_pct = 90 }
+
+# Frozen: cannot act. The `stun` control field turns every scheduled action
+# into a wait for as long as the status is live; Toughness shortens the
+# duration window.
+[Status_Frozen]
+inherits = "Status"
+parts.Status    = { name = "Frozen", duration = 300, stacking = "refresh", resist_stat = "toughness", toughness_shortens = true, tags = ["harmful", "control"] }
+parts.Modifiers = { stun = 1 }
+
+# Blinded: a flat accuracy penalty applied through the derived-stat modifier
+# pipeline (not a separate chance hook). Applications roll against Will.
+[Status_Blinded]
+inherits = "Status"
+parts.Status    = { name = "Blinded", duration = 300, stacking = "refresh", resist_stat = "will", tags = ["harmful"] }
+parts.Modifiers = { accuracy = -30 }
