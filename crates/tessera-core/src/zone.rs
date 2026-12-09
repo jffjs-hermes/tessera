@@ -28,7 +28,7 @@
 //! blueprint loader's fail-closed diagnostics style so a bad zone can never
 //! silently break the live world.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -70,6 +70,10 @@ pub struct Zone {
     pub spawns: ZoneSpawns,
     /// Terrain id per cell, row-major (`cells[y * width + x]`).
     cells: Vec<String>,
+    /// Authored per-cell tags (`"chokepoint"`, `"door"`, …), keyed by cell.
+    /// A `BTreeMap` of `BTreeSet`s so both the cell lookup and the tag order
+    /// are sorted and deterministic. Empty for zones that author none.
+    tags: BTreeMap<Point, BTreeSet<String>>,
 }
 
 impl Default for Zone {
@@ -81,6 +85,7 @@ impl Default for Zone {
             start: Point::new(0, 0),
             spawns: ZoneSpawns::default(),
             cells: Vec::new(),
+            tags: BTreeMap::new(),
         }
     }
 }
@@ -107,7 +112,58 @@ impl Zone {
             start,
             spawns: ZoneSpawns::default(),
             cells,
+            tags: BTreeMap::new(),
         }
+    }
+
+    /// Attach authored per-cell tags (the loader path and tests both use this).
+    /// Cells outside the grid are ignored by the queries, so no validation is
+    /// repeated here; the loader already rejected them fail-closed.
+    pub fn with_cell_tags(mut self, tags: BTreeMap<Point, BTreeSet<String>>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Whether the cell `point` carries the authored tag `tag`. Bounds-safe:
+    /// an out-of-bounds cell carries no tags.
+    pub fn cell_tag(&self, point: Point, tag: &str) -> bool {
+        if !self.in_bounds(point.x, point.y) {
+            return false;
+        }
+        self.tags
+            .get(&point)
+            .map(|set| set.contains(tag))
+            .unwrap_or(false)
+    }
+
+    /// The authored tags on `point`, sorted (`BTreeSet` order). Out of bounds
+    /// is an empty list.
+    pub fn cell_tags(&self, point: Point) -> Vec<&String> {
+        if !self.in_bounds(point.x, point.y) {
+            return Vec::new();
+        }
+        self.tags
+            .get(&point)
+            .map(|set| set.iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Every tagged cell, in row-major order (`y` then `x`).
+    pub fn tagged_cells(&self) -> Vec<(Point, Vec<&String>)> {
+        self.tags
+            .iter()
+            .map(|(p, set)| (*p, set.iter().collect()))
+            .collect()
+    }
+
+    /// Whether any tag in `block_tags` vetoes standing on/using from `point`.
+    /// Used by content that refuses to act from a tagged cell (Charge's
+    /// chokepoint veto). Out of bounds is vetoed.
+    pub fn cell_blocked_by(&self, point: Point, block_tags: &[&str]) -> bool {
+        if !self.in_bounds(point.x, point.y) {
+            return true;
+        }
+        block_tags.iter().any(|t| self.cell_tag(point, t))
     }
 
     /// True if `(x, y)` is on the grid.
@@ -339,7 +395,50 @@ fn load_zone(path: &str, text: &str, tiles: &TileRegistry) -> Result<Zone, ZoneE
         start,
         spawns: raw.spawns.map(|s| s.into_zone_spawns()).unwrap_or_default(),
         cells,
+        tags: parse_cell_tags(path, &raw.settings.tags, width, height)?,
     })
+}
+
+/// Parse the authored `[gen.tags]` table into a per-cell tag map. Keys are
+/// `"x,y"`; a malformed key, a cell outside the grid, an empty tag or a
+/// duplicate key is a load error naming the file (fail-closed).
+fn parse_cell_tags(
+    path: &str,
+    raw: &BTreeMap<String, Vec<String>>,
+    width: usize,
+    height: usize,
+) -> Result<BTreeMap<Point, BTreeSet<String>>, ZoneError> {
+    let mut out: BTreeMap<Point, BTreeSet<String>> = BTreeMap::new();
+    for (key, list) in raw {
+        let Some((x, y)) = parse_cell_key(key) else {
+            return Err(ZoneError::Invalid(format!(
+                "{path}: cell tag key {key:?} is not a \"x,y\" cell coordinate"
+            )));
+        };
+        if x >= width || y >= height {
+            return Err(ZoneError::Invalid(format!(
+                "{path}: cell tag key {key:?} is outside the {width}x{height} grid"
+            )));
+        }
+        let p = Point::new(x as i32, y as i32);
+        if list.is_empty() {
+            return Err(ZoneError::Invalid(format!(
+                "{path}: cell tag key {key:?} lists no tags"
+            )));
+        }
+        let mut set = BTreeSet::new();
+        for tag in list {
+            let tag = tag.trim();
+            if tag.is_empty() {
+                return Err(ZoneError::Invalid(format!(
+                    "{path}: cell tag key {key:?} lists an empty tag"
+                )));
+            }
+            set.insert(tag.to_string());
+        }
+        out.insert(p, set);
+    }
+    Ok(out)
 }
 
 /// The flat shape of a zone file.
@@ -402,6 +501,10 @@ struct GenTable {
     /// order so it is deterministic.
     #[serde(default)]
     overlay: BTreeMap<String, String>,
+    /// Optional authored per-cell tags: `"x,y" = ["chokepoint", "door"]`.
+    /// Applied (and validated fail-closed) in sorted key order.
+    #[serde(default)]
+    tags: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1077,6 +1180,7 @@ pub(crate) mod tests {
             start: Point::new(0, 0),
             spawns: ZoneSpawns::default(),
             cells: vec!["terrain.floor".into(), "terrain.wall".into()],
+            tags: BTreeMap::new(),
         };
         assert_eq!(
             z.missing_tile_ids(&reg),
@@ -1097,5 +1201,68 @@ pub(crate) mod tests {
         assert!(z.is_walkable(1, 1));
         assert!(!z.is_walkable(1, 0));
         assert!(!z.is_walkable(99, 99), "out of bounds is not walkable");
+    }
+
+    #[test]
+    fn loads_authored_cell_tags_in_sorted_order() {
+        let s = zone_toml(
+            "\n[gen.tags]\n\"1,1\" = [\"door\", \"chokepoint\"]\n\"2,1\" = [\"chokepoint\"]\n",
+            &["###", "#.#", "#.#", "###"],
+        );
+        let vfs = MemVfs::new().with("zones/start.toml", s);
+        let world = load_from(&vfs).unwrap();
+        let z = world.get("start").unwrap();
+
+        assert!(z.cell_tag(Point::new(1, 1), "chokepoint"));
+        assert!(z.cell_tag(Point::new(1, 1), "door"));
+        assert!(!z.cell_tag(Point::new(1, 1), "shrine"));
+        assert!(!z.cell_tag(Point::new(1, 2), "chokepoint"));
+        assert_eq!(
+            z.cell_tags(Point::new(1, 1))
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>(),
+            vec!["chokepoint", "door"],
+            "tags are sorted, not authored order"
+        );
+        assert_eq!(
+            z.tagged_cells()
+                .into_iter()
+                .map(|(p, t)| (
+                    (p.x, p.y),
+                    t.into_iter().map(|s| s.as_str()).collect::<Vec<_>>()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ((1, 1), vec!["chokepoint", "door"]),
+                ((2, 1), vec!["chokepoint"])
+            ],
+            "cells are row-major (y then x)"
+        );
+        // Charge's veto reads this: using from a chokepoint cell is illegal.
+        assert!(z.cell_blocked_by(Point::new(2, 1), &["chokepoint"]));
+        assert!(!z.cell_blocked_by(Point::new(1, 2), &["chokepoint"]));
+        // Bounds safety.
+        assert!(!z.cell_tag(Point::new(-1, 0), "chokepoint"));
+        assert!(!z.cell_tag(Point::new(99, 99), "chokepoint"));
+        assert!(z.cell_tags(Point::new(99, 99)).is_empty());
+        assert!(z.cell_blocked_by(Point::new(-1, -1), &["chokepoint"]));
+    }
+
+    #[test]
+    fn malformed_cell_tags_fail_the_load() {
+        for (body, why) in [
+            ("\n[gen.tags]\n\"1-1\" = [\"door\"]\n", "malformed key"),
+            ("\n[gen.tags]\n\"9,9\" = [\"door\"]\n", "out of bounds"),
+            ("\n[gen.tags]\n\"1,1\" = []\n", "empty tag list"),
+            ("\n[gen.tags]\n\"1,1\" = [\"\"]\n", "empty tag"),
+        ] {
+            let s = zone_toml(body, &["###", "#.#", "###"]);
+            let vfs = MemVfs::new().with("zones/start.toml", s);
+            assert!(
+                matches!(load_from(&vfs), Err(ZoneError::Invalid(_))),
+                "{why} must fail the load"
+            );
+        }
     }
 }

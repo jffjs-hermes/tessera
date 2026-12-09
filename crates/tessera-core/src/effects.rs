@@ -42,7 +42,7 @@ use crate::events::{
     ApplyStatus, DamageSource, Death, HandlerAction, LATE, Move, NORMAL, Point, SimContext,
     StatusApplied, StatusExpired, TakeDamage, TileEntry, UseAbility,
 };
-use crate::kinds::{ResistStat, Stacking, Status};
+use crate::kinds::{Ability, AbilityTarget, ResistStat, Stacking, Status};
 use crate::stats::{Attributes, PART_ATTRIBUTES};
 use crate::windup::{
     PART_WINDUP, PendingWindup, WindUp, WindupCancelled, WindupCompleted, WindupReason,
@@ -53,6 +53,8 @@ use crate::windup::{
 // Part names
 // ---------------------------------------------------------------------------
 
+/// `parts.Ability` (the content-kind part name; targeting reads it).
+pub const PART_ABILITY: &str = "Ability";
 /// `parts.Abilities`: the ownership stub — the ability ids an entity is
 /// granted (`list = ["Ability_ShieldBash"]`). The grant seam
 /// ([`grant_ability_resources`]) resolves each id's `parts.Charges` into an
@@ -742,6 +744,9 @@ pub fn register_all(registry: &mut PartRegistry) -> Result<(), PartError> {
     // carry `parts.WindUp` (the resolver reads it; nothing is stamped on the
     // entity).
     crate::kinds::register::<crate::windup::WindUp>(registry, crate::windup::PART_WINDUP)?;
+    // The relation source for target legality (optional on content; absent
+    // means "hostile to everyone else").
+    crate::kinds::register::<crate::targeting::Team>(registry, crate::targeting::PART_TEAM)?;
     Ok(())
 }
 
@@ -903,21 +908,49 @@ fn resolve_use_ability(
     ev: &mut UseAbility,
     library: &Arc<RwLock<BlueprintLibrary>>,
 ) -> HandlerAction {
-    // Read the telegraph declaration (if any) before touching resources.
-    let windup = {
+    // Read the telegraph declaration (if any) and the targeting mode before
+    // touching resources: a malformed ability, an insane reach or a target
+    // outside the native legal set cancels the use (fail-closed, no draw).
+    let (windup, target_mode) = {
         let lib = library.read().unwrap_or_else(|p| p.into_inner());
         let Some(bp) = lib.get(&ev.ability) else {
             return HandlerAction::Cancel;
         };
-        match bp.part(PART_WINDUP) {
+        let target_mode = match bp.part(PART_ABILITY) {
+            None => AbilityTarget::User,
+            Some(cfg) => match parse_part::<Ability>(PART_ABILITY, cfg) {
+                Ok(ability) => {
+                    if ability.validate().is_err() {
+                        return HandlerAction::Cancel;
+                    }
+                    ability.target
+                }
+                // Malformed ability content fails closed.
+                Err(_) => return HandlerAction::Cancel,
+            },
+        };
+        let windup = match bp.part(PART_WINDUP) {
             None => None,
             Some(cfg) => match parse_part::<WindUp>(PART_WINDUP, cfg) {
                 Ok(w) => Some(w),
                 // Malformed telegraph content fails closed.
                 Err(_) => return HandlerAction::Cancel,
             },
-        }
+        };
+        (windup, target_mode)
     };
+
+    // The ranged modes are legal-only: the target the policy chose must be in
+    // the native legal set for the chosen aim cell.
+    if matches!(
+        target_mode,
+        AbilityTarget::Line { .. } | AbilityTarget::Area { .. }
+    ) {
+        match ctx.legal_targets(ev.user, target_mode, ev.at) {
+            Ok(legal) if legal.contains(&ev.target) => {}
+            _ => return HandlerAction::Cancel,
+        }
+    }
 
     if let Some(windup) = windup {
         if ctx.pending_windup(ev.user).is_some() {
@@ -929,7 +962,7 @@ fn resolve_use_ability(
             PendingWindup {
                 ability: ev.ability.clone(),
                 target: ev.target,
-                at: None,
+                at: ev.at,
                 started_at: ctx.clock(),
                 duration: windup.duration,
             },
@@ -1681,6 +1714,7 @@ parts.Modifiers = { accuracy = -30 }
                 user,
                 ability: "Ability_ShieldBash".into(),
                 target,
+                at: None,
             })
             .unwrap();
         assert!(!matches!(out, EventOutcome::Cancelled { .. }));
@@ -1700,6 +1734,7 @@ parts.Modifiers = { accuracy = -30 }
                 user,
                 ability: "Ability_ShieldBash".into(),
                 target,
+                at: None,
             });
         }
         let out = ctx
@@ -1707,6 +1742,7 @@ parts.Modifiers = { accuracy = -30 }
                 user,
                 ability: "Ability_ShieldBash".into(),
                 target,
+                at: None,
             })
             .unwrap();
         assert!(matches!(out, EventOutcome::Cancelled { .. }));
@@ -1730,6 +1766,7 @@ parts.Modifiers = { accuracy = -30 }
                 user,
                 ability: "Ability_ShieldBash".into(),
                 target,
+                at: None,
             })
             .unwrap();
         assert!(matches!(out, EventOutcome::Cancelled { .. }));
@@ -1745,6 +1782,7 @@ parts.Modifiers = { accuracy = -30 }
                 user,
                 ability: "Ability_Nonexistent".into(),
                 target,
+                at: None,
             })
             .unwrap();
         assert!(matches!(out, EventOutcome::Cancelled { .. }));
@@ -1801,6 +1839,7 @@ parts.Modifiers = { accuracy = -30 }
             user,
             ability: "Ability_ShieldBash".into(),
             target,
+            at: None,
         })
         .unwrap();
 
@@ -1861,6 +1900,7 @@ parts.Modifiers = { accuracy = -30 }
                 user,
                 ability: "Ability_ShieldBash".into(),
                 target,
+                at: None,
             })
             .unwrap();
             amounts.borrow().clone()
@@ -1897,6 +1937,7 @@ parts.Modifiers = { accuracy = -30 }
             user,
             ability: "Ability_ShieldBash".into(),
             target,
+            at: None,
         })
         .unwrap();
 
@@ -2066,6 +2107,7 @@ parts.Modifiers = { accuracy = -30 }
                 "Effect",
                 "Modifiers",
                 "StatusEffects",
+                "Team",
                 "WindUp"
             ]
         );

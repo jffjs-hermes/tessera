@@ -533,6 +533,7 @@ impl Scheduler {
                                 user: actor,
                                 ability: id,
                                 target,
+                                at: None,
                             })?,
                             EventOutcome::Cancelled { .. }
                         ),

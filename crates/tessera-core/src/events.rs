@@ -716,14 +716,28 @@ impl Event for Death {
 }
 
 /// The minimal ability-use event: `user` spends the resource for the named
-/// ability (a blueprint id) aimed at `target`. The native resource path
-/// (declarative effect resolution) decrements the user's charge pool; the
-/// targeting pipeline that *selects* ability/target is later work.
+/// ability (a blueprint id) aimed at `target`. `at` is the aim cell the
+/// targeting policy chose for the ranged modes (`line`/`area`); the native
+/// legality query validates it and the resolver cancels a use whose target is
+/// not in the legal set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UseAbility {
     pub user: Entity,
     pub ability: String,
     pub target: Entity,
+    pub at: Option<Point>,
+}
+
+impl UseAbility {
+    /// A use with no aim cell (the `user`/`adjacent` modes).
+    pub fn new(user: Entity, ability: impl Into<String>, target: Entity) -> Self {
+        Self {
+            user,
+            ability: ability.into(),
+            target,
+            at: None,
+        }
+    }
 }
 
 impl Event for UseAbility {

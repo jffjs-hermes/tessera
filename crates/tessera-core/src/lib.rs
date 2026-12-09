@@ -17,6 +17,7 @@ pub mod rng;
 pub mod save;
 pub mod script_part;
 pub mod stats;
+pub mod targeting;
 pub mod tiles;
 pub mod tuning;
 pub mod turns;
