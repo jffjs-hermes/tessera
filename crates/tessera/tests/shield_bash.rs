@@ -26,7 +26,7 @@ use tessera::mods::{Overlay, apply_mod_patches, discover_sources};
 use tessera::scripting::ScriptBridge;
 use tessera::sim::{PlayerAction, Sim};
 use tessera_core::ecs::{EntityBroker, Part, PartTypeId};
-use tessera_core::effects::{Charges, PART_CHARGES, PART_STATUS_EFFECTS, StatusEffects};
+use tessera_core::effects::{PART_STATUS_EFFECTS, StatusEffects};
 use tessera_core::events::{ApplyStatus, PART_POSITION, Point, Position, SimContext};
 use tessera_core::rng::SimRng;
 use tessera_core::tiles::TileRegistry;
@@ -127,11 +127,14 @@ fn broker_read(broker: &RwLock<EntityBroker>) -> std::sync::RwLockReadGuard<'_, 
     broker.read().unwrap_or_else(|p| p.into_inner())
 }
 
-fn charges(broker: &RwLock<EntityBroker>, entity: hecs::Entity) -> i64 {
+fn charges(broker: &RwLock<EntityBroker>, entity: hecs::Entity, ability: &str) -> i64 {
     broker_read(broker)
-        .typed_part::<Charges>(entity, &PartTypeId::new(PART_CHARGES))
-        .expect("charge pool")
-        .charges
+        .typed_part::<tessera_core::abilities::AbilityResources>(
+            entity,
+            &PartTypeId::new(tessera_core::abilities::PART_ABILITY_RESOURCES),
+        )
+        .and_then(|p| p.state(ability).map(|s| s.charges))
+        .expect("resource pool")
 }
 
 fn health_hp(broker: &RwLock<EntityBroker>, entity: hecs::Entity) -> i32 {
@@ -254,7 +257,7 @@ fn run_bash_scenario() -> BashScenario {
     BashScenario {
         log,
         goblin_hp,
-        player_charges: charges(&broker, player),
+        player_charges: charges(&broker, player, "Ability_ShieldBash"),
         skip_after: stagger_skip(&broker, goblin),
         goblin_pos,
         player_hp,

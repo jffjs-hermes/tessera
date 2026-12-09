@@ -549,23 +549,24 @@ parts.Abilities = { list = ["Ability_ShieldBash"] }
         let mut broker = EntityBroker::new();
 
         let player = w.spawn_blueprint("Player", &mut broker).expect("player");
-        // The grant seam stamped the ability blueprint's charge pool, full.
-        let pool = broker
-            .typed_part::<crate::effects::Charges>(
+        // The grant seam stamped the ability blueprint's resource pool, full.
+        let pools = broker
+            .typed_part::<crate::abilities::AbilityResources>(
                 player,
-                &PartTypeId::new(crate::effects::PART_CHARGES),
+                &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES),
             )
-            .expect("charge pool stamped at spawn")
+            .expect("resource pool stamped at spawn")
             .clone();
+        let pool = pools.state("Ability_ShieldBash").expect("pool entry");
         assert_eq!((pool.max, pool.recharge, pool.charges), (3, 1200, 3));
 
         // An entity without the Abilities part gets no pool.
         let plain = w.spawn_blueprint("Ability", &mut broker).expect("root");
         assert!(
             broker
-                .typed_part::<crate::effects::Charges>(
+                .typed_part::<crate::abilities::AbilityResources>(
                     plain,
-                    &PartTypeId::new(crate::effects::PART_CHARGES)
+                    &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES)
                 )
                 .is_none(),
             "no Abilities part -> no grant"

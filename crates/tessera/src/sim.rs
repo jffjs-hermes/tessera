@@ -26,7 +26,7 @@ use hecs::Entity;
 use tessera_core::ecs::{EntityBroker, PartTypeId};
 use tessera_core::events::{
     EARLY, HandlerAction, HandlerId, Health, LATE, Move, NORMAL, PART_HEALTH, PART_POSITION, Point,
-    Position, RecomputeDerived, SimContext, TakeDamage, TileEntry,
+    Position, RecomputeAbilities, RecomputeDerived, SimContext, TakeDamage, TileEntry,
 };
 use tessera_core::rng::SimRng;
 use tessera_core::save::SAVE_FORMAT_VERSION;
@@ -108,6 +108,9 @@ pub struct Sim {
     /// a rules reload so the new bridge's handler takes over without stacking).
     #[allow(dead_code)] // registered handler id, kept for reload wiring
     recompute_handler: HandlerId,
+    /// The registered `RecomputeAbilities` handler id (same reload discipline).
+    #[allow(dead_code)] // registered handler id, kept for reload wiring
+    ability_recompute_handler: HandlerId,
     /// Whether a `rules/stats.luau` handler was registered at install time —
     /// the fail-closed spawn gate (a stat-ful entity without a formula owner
     /// is a spawn error, ).
@@ -681,9 +684,19 @@ impl Sim {
         // recomputed too (spawn-completion dirtying, ).
         let recompute_handler =
             install_recompute_derived(&mut ctx, bridge.as_ref(), scheduler.clone());
+        let ability_recompute_handler = install_recompute_abilities(&mut ctx, bridge.as_ref());
         let stats_armed = bridge
             .as_ref()
             .is_some_and(|b| b.has_event_handler("RecomputeDerived"));
+        // Entity-carried abilities get their effective cache before the first
+        // scheduled action (rank scaling is read by the native resolver).
+        let able: Vec<Entity> = {
+            let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            broker.entities_with_part(tessera_core::effects::PART_ABILITIES)
+        };
+        for entity in able {
+            let _ = ctx.dispatch(RecomputeAbilities { entity });
+        }
         // Install the live world state into the shared bridge snapshot so the
         // script host's map/nav reads and `spawn_at` resolve against the same
         // zone, scheduler and player this sim drives.
@@ -702,6 +715,7 @@ impl Sim {
             event_lines,
             player_turns: 0,
             recompute_handler,
+            ability_recompute_handler,
             stats_armed,
         };
         sim.recompute_live();
@@ -721,6 +735,13 @@ impl Sim {
         };
         for entity in entities {
             let _ = self.ctx.dispatch(RecomputeDerived { entity });
+        }
+        let able = {
+            let broker = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            broker.entities_with_part(tessera_core::effects::PART_ABILITIES)
+        };
+        for entity in able {
+            let _ = self.ctx.dispatch(RecomputeAbilities { entity });
         }
         self.log.extend(drain_event_lines(&self.event_lines));
     }
@@ -763,6 +784,16 @@ impl Sim {
             };
             let _ = self.ctx.dispatch(RecomputeDerived { entity });
         }
+        let ids = b.drain_ability_recompute();
+        for id in ids {
+            let entity = b
+                .resolve_script_entity(id)
+                .or_else(|| Entity::from_bits(id));
+            let Some(entity) = entity else {
+                continue;
+            };
+            let _ = self.ctx.dispatch(RecomputeAbilities { entity });
+        }
         self.log.extend(drain_event_lines(&self.event_lines));
     }
 
@@ -776,6 +807,8 @@ impl Sim {
             .unregister::<RecomputeDerived>(self.recompute_handler);
         self.recompute_handler =
             install_recompute_derived(&mut self.ctx, bridge.as_ref(), self.scheduler.clone());
+        self.ability_recompute_handler =
+            install_recompute_abilities(&mut self.ctx, bridge.as_ref());
         self.stats_armed = bridge
             .as_ref()
             .is_some_and(|b| b.has_event_handler("RecomputeDerived"));
@@ -1033,6 +1066,7 @@ impl Sim {
         install_default_handlers(&mut ctx, bridge.as_ref(), event_lines.clone());
         let recompute_handler =
             install_recompute_derived(&mut ctx, bridge.as_ref(), scheduler.clone());
+        let ability_recompute_handler = install_recompute_abilities(&mut ctx, bridge.as_ref());
         let stats_armed = bridge
             .as_ref()
             .is_some_and(|b| b.has_event_handler("RecomputeDerived"));
@@ -1060,6 +1094,7 @@ impl Sim {
             event_lines,
             player_turns: data.player_turns,
             recompute_handler,
+            ability_recompute_handler,
             stats_armed,
         };
         // Restore-recompute : a loaded world gets live derived
@@ -2001,6 +2036,53 @@ fn install_event_logging(ctx: &mut SimContext, event_lines: Arc<Mutex<Vec<String
 /// engine looks up `rules/stats.luau` in the loaded library at install time
 /// .
 pub const RULES_RECOMPUTE_EVENT: &str = "RecomputeDerived";
+
+/// The rule name the ability rules handler registers under.
+pub const RULES_ABILITIES_EVENT: &str = "RecomputeAbilities";
+
+/// Register the ability-cache rebuild handling of `RecomputeAbilities`:
+///
+/// 1. clear the entity's effective cache (absent is detectable; stale is a
+///    lie);
+/// 2. forward to the registered ability rules handler when one exists — the
+///    handler computes the per-rank scaled values from the authored
+///    declaration and writes them through the whitelisted `set_part` path,
+///    which the host applies (and validates) before this handler continues;
+/// 3. sync the cached pool numbers back onto the runtime pools.
+///
+/// No script is called from any native read or resolution path; only this
+/// declared dirtying event forwards.
+fn install_recompute_abilities(ctx: &mut SimContext, bridge: Option<&ScriptBridge>) -> HandlerId {
+    let fwd = bridge.cloned();
+    ctx.register::<RecomputeAbilities>(NORMAL, move |ctx, ev| {
+        let entity = ev.entity;
+        {
+            let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+            let _ = broker.remove_part(
+                entity,
+                &PartTypeId::new(tessera_core::abilities::PART_ABILITY_EFFECTIVE),
+            );
+        }
+        if let Some(b) = &fwd
+            && b.has_event_handler(RULES_ABILITIES_EVENT)
+        {
+            let id = entity_to_id(entity);
+            let mut host = b.host.lock().unwrap_or_else(|p| p.into_inner());
+            let res = host.dispatch(RULES_ABILITIES_EVENT, id, &int_params(&[]));
+            for o in &res.outcomes {
+                if let tessera_script::host::HandlerOutcome::Errored { error } = o {
+                    // A rejected cache write fails closed: the resolver falls
+                    // back to the authored declaration.
+                    eprintln!("ability rules dispatch error: {error}");
+                }
+            }
+            let _ = host.drain_log();
+        }
+        let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+        tessera_core::effects::sync_resources_from_effective(&mut broker, entity);
+        HandlerAction::Continue
+    })
+}
 
 /// Register the stats recompute pipeline's native handling of `RecomputeDerived`
 /// on `ctx` (called at sim install alongside `install_native_effects`):

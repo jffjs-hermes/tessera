@@ -15,8 +15,7 @@ use hecs::Entity;
 use tessera_core::blueprints::BlueprintLibrary;
 use tessera_core::ecs::{EntityBroker, PartRegistry, PartTypeId};
 use tessera_core::effects::{
-    Charges, PART_CHARGES, PART_STATUS_EFFECTS, StatusEffects, grant_ability_resources,
-    install_native_effects,
+    PART_STATUS_EFFECTS, StatusEffects, grant_ability_resources, install_native_effects,
 };
 use tessera_core::events::{
     ApplyStatus, Death, PART_POSITION, Point, Position, SimContext, TakeDamage,
@@ -129,8 +128,11 @@ impl Fixture {
             .broker
             .read()
             .unwrap_or_else(|p| p.into_inner())
-            .typed_part::<Charges>(self.actor, &PartTypeId::new(PART_CHARGES))
-            .map(|c| c.charges)
+            .typed_part::<tessera_core::abilities::AbilityResources>(
+                self.actor,
+                &PartTypeId::new(tessera_core::abilities::PART_ABILITY_RESOURCES),
+            )
+            .and_then(|p| p.state("Ability_TestSlam").map(|s| s.charges))
             .unwrap_or(-1)
     }
 

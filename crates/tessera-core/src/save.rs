@@ -26,10 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::combat::{PART_COMBAT, PART_WEAPON, Weapon};
 use crate::ecs::{EntityBroker, Part, PartError, PartRegistry, PartTypeId};
-use crate::effects::{
-    Abilities, Charges, PART_ABILITIES, PART_CHARGES, PART_DERIVED, PART_STATUS_EFFECTS,
-    StatusEffects,
-};
+use crate::effects::{Abilities, PART_ABILITIES, PART_DERIVED, PART_STATUS_EFFECTS, StatusEffects};
 use crate::events::{Health, PART_HEALTH, PART_POSITION, Position};
 use crate::items::{Equipment, Inventory, PART_EQUIPMENT, PART_INVENTORY};
 use crate::rng::SimRng;
@@ -398,19 +395,48 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
     );
 
     hooks.register(
-        PART_CHARGES,
+        crate::abilities::PART_SKILLS,
         |part| {
             let p = part
                 .as_any()
-                .downcast_ref::<Charges>()
-                .ok_or_else(|| not_a(PART_CHARGES, "Charges"))?;
-            Ok(toml::Value::Table(toml::map::Map::from_iter([
-                ("max".into(), toml::Value::Integer(p.max)),
-                ("recharge".into(), toml::Value::Integer(p.recharge)),
-                ("charges".into(), toml::Value::Integer(p.charges)),
-            ])))
+                .downcast_ref::<crate::abilities::Skills>()
+                .ok_or_else(|| not_a(crate::abilities::PART_SKILLS, "Skills"))?;
+            Ok(toml::Value::Table(toml::map::Map::from_iter([(
+                "ranks".into(),
+                toml::Value::Table(toml::map::Map::from_iter(
+                    p.ranks
+                        .iter()
+                        .map(|(k, v)| (k.clone(), toml::Value::Integer(*v))),
+                )),
+            )])))
         },
-        |v| typed_restore::<Charges>(PART_CHARGES, v),
+        |v| typed_restore::<crate::abilities::Skills>(crate::abilities::PART_SKILLS, v),
+    );
+
+    // The per-ability resource state: one pool per granted ability, keyed by
+    // ability id. Snapshotting the typed part keeps its bounds and the typed
+    // deserializer's fail-closed restore. The legacy entity-level `Charges`
+    // pool is no longer stamped and leaves the whitelist with this increment.
+    hooks.register(
+        crate::abilities::PART_ABILITY_RESOURCES,
+        |part| {
+            let p = part
+                .as_any()
+                .downcast_ref::<crate::abilities::AbilityResources>()
+                .ok_or_else(|| {
+                    not_a(crate::abilities::PART_ABILITY_RESOURCES, "AbilityResources")
+                })?;
+            toml::Value::try_from(p).map_err(|e| PartError::BuildFailed {
+                name: crate::abilities::PART_ABILITY_RESOURCES.into(),
+                msg: e.to_string(),
+            })
+        },
+        |v| {
+            typed_restore::<crate::abilities::AbilityResources>(
+                crate::abilities::PART_ABILITY_RESOURCES,
+                v,
+            )
+        },
     );
 
     // Applied statuses are state of record: the instance snapshot (duration,
