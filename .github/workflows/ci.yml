@@ -9,6 +9,11 @@ jobs:
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # macOS runners are in short supply on GitHub Actions; a job can sit queued
+    # for 30+ min and get superseded-cancelled through no fault of the code. Keep
+    # macOS advisory (continue-on-error) so it never blocks a merge; Linux+Windows
+    # carry the portability gate.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +37,7 @@ jobs:
   devtools:
     name: devtools feature (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
