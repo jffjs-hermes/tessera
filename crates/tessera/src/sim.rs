@@ -105,6 +105,10 @@ pub struct Sim {
     /// Player-turn clock: increments once per submitted player action
     /// (cancelled or not). Exposed to scripts via `engine.player_turns()`.
     player_turns: u64,
+    /// Batch metrics: every non-player scheduled turn resolved, and how many
+    /// of those the stagger skip seam consumed (the no-stun-lock numerator).
+    enemy_turns: u64,
+    enemy_skips: u64,
     /// The registered `RecomputeDerived` handler id (unregistered/replaced on
     /// a rules reload so the new bridge's handler takes over without stacking).
     #[allow(dead_code)] // registered handler id, kept for reload wiring
@@ -715,6 +719,8 @@ impl Sim {
             log: Vec::new(),
             event_lines,
             player_turns: 0,
+            enemy_turns: 0,
+            enemy_skips: 0,
             recompute_handler,
             ability_recompute_handler,
             stats_armed,
@@ -865,6 +871,12 @@ impl Sim {
     /// The player's turn clock (increments once per submitted player action).
     pub fn player_turns_public(&self) -> u64 {
         self.player_turns
+    }
+
+    /// Batch metrics: non-player scheduled turns resolved and the subset the
+    /// stagger skip seam consumed (the no-stun-lock ratio numerator).
+    pub fn enemy_turns_public(&self) -> (u64, u64) {
+        (self.enemy_turns, self.enemy_skips)
     }
 
     /// The accumulated event log, one entry per player action. Deterministic
@@ -1094,6 +1106,8 @@ impl Sim {
             log: Vec::new(),
             event_lines,
             player_turns: data.player_turns,
+            enemy_turns: 0,
+            enemy_skips: 0,
             recompute_handler,
             ability_recompute_handler,
             stats_armed,
@@ -1349,6 +1363,10 @@ impl Sim {
         }
         // Post-turn derived-speed net (same as the player path).
         self.sync_derived_speeds();
+        self.enemy_turns += 1;
+        if report.skipped {
+            self.enemy_skips += 1;
+        }
         self.log.push(self.format_log_line(&report, from));
         // Nested native event lines for this actor's turn (same mapping as the
         // player path — a staggered goblin, for instance, logs no Attack line).
@@ -1396,6 +1414,35 @@ impl Sim {
                 }
                 PendingAction::Wander { entity } if *entity == actor_id => {
                     return Some(self.native_wander(actor));
+                }
+                PendingAction::Ability {
+                    entity,
+                    ability,
+                    target,
+                } if *entity == actor_id => {
+                    // The policy names the ability; native maps it to the
+                    // actor's granted-list index (the turn action is Copy and
+                    // carries no string). An ability the actor does not own
+                    // resolves to no action (the turn waits).
+                    let index = {
+                        let b = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+                        b.typed_part::<tessera_core::effects::Abilities>(
+                            actor,
+                            &tessera_core::ecs::PartTypeId::new(
+                                tessera_core::effects::PART_ABILITIES,
+                            ),
+                        )
+                        .and_then(|a| a.list.iter().position(|id| id == ability))
+                    };
+                    let target = self
+                        .bridge
+                        .as_ref()
+                        .and_then(|b| b.resolve_script_entity(*target))
+                        .or_else(|| Entity::from_bits(*target))?;
+                    return index.map(|i| TurnAction::UseAbilityNamed {
+                        index: i as u16,
+                        target,
+                    });
                 }
                 _ => {}
             }
@@ -1911,7 +1958,8 @@ fn install_default_handlers(
         .and_then(|w| w.tuning_values(tessera_core::combat::TUNING_TABLE))
         .and_then(|values| tessera_core::combat::CombatTuning::from_values(&values).ok())
         .unwrap_or_default();
-    install_base_combat(ctx, combat_tuning);
+    let library = bridge.and_then(|b| b.world()).map(|w| w.library().clone());
+    install_base_combat(ctx, combat_tuning, library);
     // The headless event-log mapping: deterministic `EVENT TakeDamage` /
     // `EVENT ApplyStatus` lines for the declarative ability path (the
     // `EVENT UseAbility` turn line is logged by the sim on the action turn).
@@ -2193,11 +2241,16 @@ fn install_recompute_derived(
 /// When a `TakeDamage` clamps `hp` to zero, the native applicator dispatches
 /// the reserved [`Death`] event exactly once: the "was_alive" guard means a
 /// second hit on an already-dead entity (`hp == 0` at entry) does not re-emit.
-fn install_base_combat(ctx: &mut SimContext, tuning: tessera_core::combat::CombatTuning) {
+fn install_base_combat(
+    ctx: &mut SimContext,
+    tuning: tessera_core::combat::CombatTuning,
+    library: Option<Arc<RwLock<tessera_core::blueprints::BlueprintLibrary>>>,
+) {
     use tessera_core::events::{Death, Health, PART_HEALTH};
     // The ordered attack pipeline: `Attack` legality (EARLY) and resolution
-    // (NORMAL) — hit, block, damage rolls on the named combat stream.
-    tessera_core::combat::install_combat(ctx, tuning);
+    // (NORMAL) — hit, block, damage rolls on the named combat stream. The
+    // library lets the resolution read declarative parts (a mark bonus).
+    tessera_core::combat::install_combat_with_library(ctx, tuning, library);
     // TakeDamage applicator: the actual native damage the base hit inflicts.
     ctx.register::<TakeDamage>(NORMAL, |ctx, ev| {
         let mut reduce = false;

@@ -567,6 +567,10 @@ pub struct BeforeHit {
     pub defender: Entity,
     /// The cached chance to hit the attack would use.
     pub hit_pct: i64,
+    /// Flat damage carried into the damage chain's flat slot (the authored
+    /// bonus plus any declarative mark bonus), applied after the authored flat
+    /// and before the crit multiplier. Mutators may adjust it; `0` = none.
+    pub damage_flat: i64,
 }
 
 impl Event for BeforeHit {

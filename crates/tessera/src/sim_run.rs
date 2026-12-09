@@ -234,6 +234,12 @@ pub struct RunResult {
     pub damage_taken: i64,
     pub kills: i64,
     pub stalemate: bool,
+    /// Non-player scheduled turns resolved in this run.
+    pub enemy_turns: i64,
+    /// Of those, the turns a stagger skip consumed (the no-stun-lock metric).
+    pub enemy_skips: i64,
+    /// `enemy_skips * 100 / enemy_turns` (integer; 0 when no enemy acted).
+    pub stagger_lock_pct: i64,
 }
 
 impl RunResult {
@@ -242,7 +248,8 @@ impl RunResult {
     pub fn to_json(&self) -> String {
         format!(
             "{{\"run\":{},\"win\":{},\"turns\":{},\"hp_left_pct\":{},\
-             \"damage_dealt\":{},\"damage_taken\":{},\"kills\":{},\"stalemate\":{}}}",
+             \"damage_dealt\":{},\"damage_taken\":{},\"kills\":{},\"stalemate\":{},\
+             \"enemy_turns\":{},\"enemy_skips\":{},\"stagger_lock_pct\":{}}}",
             self.run,
             self.win,
             self.turns,
@@ -250,7 +257,10 @@ impl RunResult {
             self.damage_dealt,
             self.damage_taken,
             self.kills,
-            self.stalemate
+            self.stalemate,
+            self.enemy_turns,
+            self.enemy_skips,
+            self.stagger_lock_pct
         )
     }
 }
@@ -394,6 +404,7 @@ pub fn run_one(
         .filter(|e| hp_of(&b, **e).map(|h| h <= 0).unwrap_or(true))
         .count() as i64;
     let ticks = sim.ticks() as i64;
+    let (enemy_turns, enemy_skips) = sim.enemy_turns_public();
     Ok(RunResult {
         run,
         win,
@@ -407,6 +418,13 @@ pub fn run_one(
         damage_taken: (player_max - hp_now).max(0),
         kills,
         stalemate,
+        enemy_turns: enemy_turns as i64,
+        enemy_skips: enemy_skips as i64,
+        stagger_lock_pct: if enemy_turns > 0 {
+            (enemy_skips as i64 * 100) / enemy_turns as i64
+        } else {
+            0
+        },
     })
 }
 
@@ -456,6 +474,8 @@ pub struct SimSummary {
     pub mean_turns: i64,
     pub median_turns: i64,
     pub mean_hp_left_pct: i64,
+    /// Aggregate no-stun-lock metric over the batch (skips / enemy turns).
+    pub stagger_lock_pct: i64,
 }
 
 impl SimSummary {
@@ -484,6 +504,8 @@ impl SimSummary {
         } else {
             wins_with_hp.iter().sum::<i64>() / wins_with_hp.len() as i64
         };
+        let total_enemy_turns: i64 = results.iter().map(|r| r.enemy_turns).sum();
+        let total_skips: i64 = results.iter().map(|r| r.enemy_skips).sum();
         SimSummary {
             runs,
             wins,
@@ -495,19 +517,26 @@ impl SimSummary {
             mean_turns,
             median_turns,
             mean_hp_left_pct,
+            stagger_lock_pct: if total_enemy_turns > 0 {
+                (total_skips * 100) / total_enemy_turns
+            } else {
+                0
+            },
         }
     }
 
     pub fn to_json(&self) -> String {
         format!(
             "{{\"summary\":true,\"runs\":{},\"wins\":{},\"win_rate\":{},\
-             \"mean_turns\":{},\"median_turns\":{},\"mean_hp_left_pct\":{}}}",
+             \"mean_turns\":{},\"median_turns\":{},\"mean_hp_left_pct\":{},\
+             \"stagger_lock_pct\":{}}}",
             self.runs,
             self.wins,
             self.win_rate_pct,
             self.mean_turns,
             self.median_turns,
-            self.mean_hp_left_pct
+            self.mean_hp_left_pct,
+            self.stagger_lock_pct
         )
     }
 }

@@ -1,0 +1,8 @@
+# The phase-2 (full Knight kit) build: the reference level-3 Knight with the
+# Bulwark I / Chivalry II ranks the campaign blueprint carries, running the
+# expert policy. Kept as its own build id so the phase-2 band runs are
+# distinguishable from the phase-1 rows in a report.
+[build]
+id = "knight_vanguard_lv3"
+blueprint = "Knight"
+policy = "sim/policies/knight_expert.luau"

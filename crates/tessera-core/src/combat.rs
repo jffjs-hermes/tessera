@@ -477,17 +477,20 @@ pub fn resolve_attack<R: CombatRoller>(
     rolls: &mut R,
 ) -> Resolution {
     let hit_pct = hit_chance(tuning, attacker.accuracy, defender.defense);
-    resolve_attack_at(tuning, hit_pct, attacker, defender, rolls)
+    resolve_attack_at(tuning, hit_pct, attacker, defender, rolls, 0)
 }
 
 /// [`resolve_attack`] with the chance to hit already settled (a `BeforeHit`
 /// handler may have adjusted it), so the resolver never re-derives it.
+/// `extra_flat` is the carried conditional flat (a mark bonus) added to the
+/// attacker's authored flat before the crit step.
 pub fn resolve_attack_at<R: CombatRoller>(
     tuning: &CombatTuning,
     hit_pct: i64,
     attacker: &AttackInputs,
     defender: &DefenseInputs,
     rolls: &mut R,
+    extra_flat: i64,
 ) -> Resolution {
     let roll = rolls.d100();
     if roll > hit_pct {
@@ -511,7 +514,7 @@ pub fn resolve_attack_at<R: CombatRoller>(
         tuning,
         base,
         attacker.stat_value,
-        attacker.flat_damage,
+        attacker.flat_damage + extra_flat,
         crit,
         defender.combat.resist_of(dtype),
         defender.combat.threshold_of(dtype),
@@ -587,6 +590,17 @@ pub fn wielded_weapon(ctx: &SimContext, attacker: hecs::Entity) -> Weapon {
 /// The `TakeDamage` applicator (health decrement, the single `Death` emit, the
 /// `hp` floor at 0) stays where it is: this module never writes health.
 pub fn install_combat(ctx: &mut SimContext, tuning: CombatTuning) {
+    install_combat_with_library(ctx, tuning, None);
+}
+
+/// [`install_combat`] with the content library, so the `NORMAL` resolution can
+/// read declarative ability parts (the `parts.MarkBonus` mark bonus) without a
+/// script call. Without a library the mark bonus is always `0`.
+pub fn install_combat_with_library(
+    ctx: &mut SimContext,
+    tuning: CombatTuning,
+    library: Option<std::sync::Arc<std::sync::RwLock<crate::blueprints::BlueprintLibrary>>>,
+) {
     ctx.register::<Attack>(EARLY, |ctx, ev| {
         if !is_alive(ctx, ev.attacker) {
             return HandlerAction::Cancel;
@@ -651,16 +665,33 @@ pub fn install_combat(ctx: &mut SimContext, tuning: CombatTuning) {
             combat,
         };
         let mut hit_pct = hit_chance(&tuning, attacker.accuracy, defender.defense);
+        // The declarative mark bonus (an ability's `parts.MarkBonus`): flat
+        // damage that applies when the defender carries the named live status
+        // whose payload names this attacker. Computed once, carried on the
+        // `BeforeHit` payload so a mutator may adjust it.
+        let mut damage_flat = match &library {
+            Some(lib) => crate::effects::marked_damage_flat(
+                ctx,
+                ev.attacker,
+                ev.defender,
+                &lib.read().unwrap_or_else(|p| p.into_inner()),
+            ),
+            None => 0,
+        };
 
         // BeforeHit: a mutator-phase hook (dodge abilities later) may veto or
-        // adjust the chance before any roll is taken.
+        // adjust the chance and the carried flat before any roll is taken.
         match ctx.dispatch(BeforeHit {
             attacker: ev.attacker,
             defender: ev.defender,
             hit_pct,
+            damage_flat,
         }) {
             Ok(crate::events::EventOutcome::Cancelled { .. }) => return HandlerAction::Cancel,
-            Ok(crate::events::EventOutcome::Modified(ev)) => hit_pct = ev.hit_pct,
+            Ok(crate::events::EventOutcome::Modified(ev)) => {
+                hit_pct = ev.hit_pct;
+                damage_flat = ev.damage_flat;
+            }
             Ok(crate::events::EventOutcome::Handled) => {}
             Err(_) => return HandlerAction::Cancel,
         }
@@ -670,7 +701,7 @@ pub fn install_combat(ctx: &mut SimContext, tuning: CombatTuning) {
         // are dispatched below.
         let outcome = {
             let stream = ctx.stream(COMBAT_STREAM);
-            resolve_attack_at(&tuning, hit_pct, &inputs, &defender, stream)
+            resolve_attack_at(&tuning, hit_pct, &inputs, &defender, stream, damage_flat)
         };
 
         match outcome {

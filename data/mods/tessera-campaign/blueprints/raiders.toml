@@ -17,4 +17,8 @@ parts.Attributes = { might = 9, agility = 13, toughness = 9, will = 6, intellect
 parts.Level = { level = 2 }
 parts.Equipment = { main_hand = "Item_ShortBlade" }
 parts.Weapon = { lo = 2, hi = 5, dtype = "slash", stat = "agility", reach = 1 }
+# The raider's Dirty Trick: the Blinded source the combat slice deferred.
+# The policy decides when to use it; the pool is the ordinary ability pool
+# (a cooldown-only ability, so the spawn grant seam stamps it ready).
+parts.Abilities = { list = ["Ability_DirtyTrick"] }
 scripts = ["scripts/policies/raider_ai.luau"]

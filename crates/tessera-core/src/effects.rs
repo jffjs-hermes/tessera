@@ -40,8 +40,9 @@ use crate::abilities::{AbilityResources, ReactiveTrigger};
 use crate::blueprints::BlueprintLibrary;
 use crate::ecs::{EntityBroker, PartError, PartRegistry, PartTypeId};
 use crate::events::{
-    ApplyStatus, Attack, Blocked, DamageSource, Death, EARLY, HandlerAction, LATE, Missed, Move,
-    NORMAL, Point, SimContext, StatusApplied, StatusExpired, TakeDamage, TileEntry, UseAbility,
+    ApplyStatus, Attack, Blocked, DamageSource, Death, EARLY, EventOutcome, HandlerAction, LATE,
+    Missed, Move, NORMAL, Point, SimContext, StatusApplied, StatusExpired, TakeDamage, TileEntry,
+    UseAbility,
 };
 use crate::kinds::{Ability, AbilityTarget, ResistStat, Stacking, Status};
 use crate::stats::{Attributes, PART_ATTRIBUTES};
@@ -71,6 +72,13 @@ pub const PART_DAMAGE: &str = "Damage";
 pub const PART_EFFECT: &str = "Effect";
 /// `parts.Modifiers`: the additive/percent modifier list of a status.
 pub const PART_MODIFIERS: &str = "Modifiers";
+/// `parts.ChargeMove`: `{ range = 7, block_tags = ["chokepoint"] }` — the
+/// declarative movement half of a line-charging ability. Native owns the walk
+/// (straight Chebyshev ray, occupancy legality, the origin-cell veto).
+pub const PART_CHARGE_MOVE: &str = "ChargeMove";
+/// `parts.MarkBonus`: `{ status = "Status_X", damage_flat = 2 }` — the flat
+/// damage an ability adds against its own marked target.
+pub const PART_MARK_BONUS: &str = "MarkBonus";
 /// `parts.Derived`: the rebuild-only derived-stat cache (never computed by
 /// native code; invalidation clears it, rules scripts rewrite it).
 pub const PART_DERIVED: &str = "Derived";
@@ -162,6 +170,11 @@ pub struct Damage {
     /// terms and before any crit step.
     #[serde(default = "neutral_mult")]
     pub mult: i64,
+    /// Resolve the hit as a critical: the multiplier step applies the combat
+    /// table's `crit_percent` on top of `mult` (a forced-crit counter). The
+    /// roll is never consulted — this is a declaration, not a chance.
+    #[serde(default)]
+    pub forced_crit: bool,
 }
 
 /// The neutral damage multiplier for a `parts.Damage` that omits `mult`.
@@ -183,6 +196,10 @@ pub struct Effect {
     pub push: i64,
     #[serde(default)]
     pub potency: i64,
+    /// Stamp the applying entity's id into each applied instance's `value`
+    /// (the Challenge mark carries its challenger; policies read it back).
+    #[serde(default)]
+    pub value_self: bool,
     #[serde(default)]
     pub script: String,
 }
@@ -196,6 +213,36 @@ pub struct Effect {
 pub struct Abilities {
     #[serde(default)]
     pub list: Vec<String>,
+}
+
+/// `parts.ChargeMove`: the declarative movement half of a line-charging
+/// ability (Charge). `range` is the maximum straight-line distance to the
+/// target; `block_tags` are cell tags that veto the whole use from the origin
+/// cell (a charge cannot start from a doorway). The walk itself is native: a
+/// straight Chebyshev ray stepped through the ordinary `Move` dispatch, so
+/// occupancy and terrain legality stay the engine's.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChargeMove {
+    #[serde(default)]
+    pub range: i64,
+    #[serde(default)]
+    pub block_tags: Vec<String>,
+}
+
+/// `parts.MarkBonus`: flat damage an ability adds against a target it has
+/// marked. `status` names the mark status id; the bonus applies only while the
+/// defender carries a live instance of it whose payload (`value`) names the
+/// attacking entity — i.e. the attacker is the one who applied the mark. The
+/// native damage chain reads it through `BeforeHit.damage_flat`; the numbers
+/// stay content-declared.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkBonus {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub damage_flat: i64,
 }
 
 /// `parts.Derived`: the rebuild-only derived-stat cache. Native code never
@@ -756,6 +803,8 @@ impl StatusEffects {
 pub fn register_all(registry: &mut PartRegistry) -> Result<(), PartError> {
     crate::kinds::register::<Abilities>(registry, PART_ABILITIES)?;
     crate::kinds::register::<Charges>(registry, PART_CHARGES)?;
+    crate::kinds::register::<ChargeMove>(registry, PART_CHARGE_MOVE)?;
+    crate::kinds::register::<MarkBonus>(registry, PART_MARK_BONUS)?;
     crate::kinds::register::<Damage>(registry, PART_DAMAGE)?;
     crate::kinds::register::<Derived>(registry, PART_DERIVED)?;
     crate::kinds::register::<Effect>(registry, PART_EFFECT)?;
@@ -1184,6 +1233,10 @@ struct AbilityNumbers {
     mult: i64,
     dtype: String,
     cooldown: i64,
+    /// The declaration forces a critical (the `parts.Damage.forced_crit` key):
+    /// the combat table's `crit_percent` applies on top of `mult`. Structural,
+    /// read from the blueprint (never cached), like `has_damage`.
+    forced_crit: bool,
 }
 
 /// Resolve the effective values for `ability` on `user`. A cache entry wins; a
@@ -1214,11 +1267,13 @@ fn effective_numbers(
         mult: 100,
         dtype: String::new(),
         cooldown: 0,
+        forced_crit: false,
     };
     if let Some(decl) = declaration {
         numbers.cooldown = decl.cooldown;
         numbers.mult = if decl.mult == 0 { 100 } else { decl.mult };
         numbers.dtype = decl.dtype;
+        numbers.forced_crit = decl.forced_crit;
         if decl.has_damage {
             numbers.damage = Some((decl.lo, decl.hi));
         }
@@ -1329,6 +1384,26 @@ fn resolve_ability_now(
         vec![target]
     };
 
+    // Charge movement (`parts.ChargeMove`): a straight Chebyshev ray to the
+    // chosen target, stepped through the ordinary `Move` dispatch so terrain
+    // and occupancy legality stay native. The origin cell veto (a charge
+    // cannot start from a doorway) and every intermediate cell are checked
+    // before the resource is committed, so a vetoed charge costs nothing.
+    let charge = match bp.part(PART_CHARGE_MOVE) {
+        None => None,
+        Some(cfg) => match parse_part::<ChargeMove>(PART_CHARGE_MOVE, cfg) {
+            Ok(c) => Some(c),
+            Err(_) => return HandlerAction::Cancel,
+        },
+    };
+    let charge_steps = match &charge {
+        Some(charge) => match charge_ray_cells(ctx, user, target, charge) {
+            Some(cells) => cells,
+            None => return HandlerAction::Cancel,
+        },
+        None => Vec::new(),
+    };
+
     // Resource path: commit one use of this ability's pool at the current
     // game time (lazy accrual first, then the charge/cooldown spend). A
     // missing pool, an empty pool or a live cooldown cancels the event.
@@ -1350,6 +1425,27 @@ fn resolve_ability_now(
         return HandlerAction::Cancel;
     }
 
+    // Walk the validated charge ray: one ordinary `Move` dispatch per cell, in
+    // order. A cancelled step (a live `no_move`, an unexpected occupant) ends
+    // the whole use; the cells were pre-validated so this is the fail-closed
+    // path, not the normal one.
+    for cell in charge_steps {
+        let Some(from) = ctx.position(user) else {
+            return HandlerAction::Cancel;
+        };
+        let cancelled = match ctx.dispatch(Move {
+            actor: user,
+            from: Point::new(from.x, from.y),
+            to: cell,
+        }) {
+            Ok(EventOutcome::Cancelled { .. }) | Err(_) => true,
+            Ok(_) => false,
+        };
+        if cancelled {
+            return HandlerAction::Cancel;
+        }
+    }
+
     let effect = match bp.part(PART_EFFECT) {
         None => None,
         Some(cfg) => match parse_part::<Effect>(PART_EFFECT, cfg) {
@@ -1369,7 +1465,10 @@ fn resolve_ability_now(
             let stream = ctx.stream(COMBAT_STREAM_LABEL);
             let span = ((hi - lo) + 1).max(1) as u32;
             let rolled = lo + i64::from(stream.below(span));
-            let amount = rolled * numbers.mult / 100;
+            let mut amount = rolled * numbers.mult / 100;
+            if numbers.forced_crit {
+                amount = amount * crit_percent(&lib) / 100;
+            }
             let _ = ctx.dispatch(TakeDamage {
                 target,
                 amount: i32::try_from(amount).unwrap_or(i32::MAX),
@@ -1384,7 +1483,11 @@ fn resolve_ability_now(
                     target,
                     status: status.clone(),
                     potency: eff.potency,
-                    value: 0,
+                    value: if eff.value_self {
+                        i64::try_from(user.to_bits().get()).unwrap_or(i64::MAX)
+                    } else {
+                        0
+                    },
                 });
             }
             if eff.push > 0
@@ -1400,6 +1503,60 @@ fn resolve_ability_now(
         }
     }
     HandlerAction::Continue
+}
+
+/// The straight-ray walk a `parts.ChargeMove` ability makes: the cells to step
+/// through so the user ends adjacent to `target`, or `None` when the charge is
+/// illegal (no positions, a `no_move` user, a blocked origin cell, a
+/// non-straight or out-of-range target, or an unwalkable/occupied cell on the
+/// ray). The cells are pre-validated so resolution can cancel before spending.
+///
+/// This is data-driven native movement: the same `Move` dispatch the player and
+/// scripted policies use, never a script call in the hot path.
+fn charge_ray_cells(
+    ctx: &SimContext,
+    user: Entity,
+    target: Entity,
+    charge: &ChargeMove,
+) -> Option<Vec<Point>> {
+    if charge.range <= 0 || live_tag(ctx, user, "no_move") {
+        return None;
+    }
+    let up = ctx.position(user)?;
+    let tp = ctx.position(target)?;
+    let origin = Point::new(up.x, up.y);
+    if ctx
+        .map
+        .cell_tags(origin)
+        .iter()
+        .any(|tag| charge.block_tags.iter().any(|b| b == *tag))
+    {
+        return None;
+    }
+    let dx = tp.x - up.x;
+    let dy = tp.y - up.y;
+    let chebyshev = dx.abs().max(dy.abs()) as i64;
+    let straight = dx == 0 || dy == 0 || dx.abs() == dy.abs();
+    if chebyshev == 0 || chebyshev > charge.range || !straight {
+        return None;
+    }
+    let step_x = dx.signum();
+    let step_y = dy.signum();
+    let mut cells = Vec::new();
+    let mut cur = origin;
+    while cur.x != tp.x || cur.y != tp.y {
+        let next = Point::new(cur.x + step_x, cur.y + step_y);
+        // Stop before the target's own cell: the walk ends adjacent to it.
+        if next.x == tp.x && next.y == tp.y {
+            break;
+        }
+        if !ctx.map.is_walkable(next.x, next.y) || ctx.tile_entry(next, user) != TileEntry::Clear {
+            return None;
+        }
+        cells.push(next);
+        cur = next;
+    }
+    Some(cells)
 }
 
 /// The farthest cell reachable pushing `target` `distance` tiles away from
@@ -1469,6 +1626,13 @@ fn resolve_apply_status(
             .unwrap_or_default();
         (st, modifiers, resist_per_pt(&lib))
     };
+
+    // Control immunity: a target carrying a live `stagger_immune`-tagged
+    // instance (Stand Fast) refuses a status tagged `control` outright — the
+    // tag-driven native seam, no content branch.
+    if decl.tags.iter().any(|t| t == "control") && live_tag(ctx, ev.target, "stagger_immune") {
+        return HandlerAction::Cancel;
+    }
 
     // Application chance: only a potency-carrying source rolls. The roll draws
     // one d100 from the named `status` stream; a resisted application ends the
@@ -1564,6 +1728,27 @@ fn effective_duration(ctx: &SimContext, target: Entity, decl: &Status) -> i64 {
     (decl.duration.saturating_mul(factor) / 100).max(decl.duration / 4)
 }
 
+/// The crit multiplier from the loaded `Tuning_Combat` table (`crit_percent`),
+/// falling back to the default combat table's 150 when the table or key is
+/// absent. Read only by a forced-crit ability declaration; the roll path reads
+/// the same table through [`crate::combat::CombatTuning`].
+fn crit_percent(library: &BlueprintLibrary) -> i64 {
+    const DEFAULT_CRIT_PERCENT: i64 = 150;
+    let Some(bp) = library.get(crate::combat::TUNING_TABLE) else {
+        return DEFAULT_CRIT_PERCENT;
+    };
+    let Some(cfg) = bp.part("Tuning") else {
+        return DEFAULT_CRIT_PERCENT;
+    };
+    let Ok(tuning) = parse_part::<crate::kinds::Tuning>("Tuning", cfg) else {
+        return DEFAULT_CRIT_PERCENT;
+    };
+    match tuning.values.get("crit_percent") {
+        Some(crate::kinds::TuningValue::Int(n)) => *n,
+        _ => DEFAULT_CRIT_PERCENT,
+    }
+}
+
 /// The `status_per_pt` value from the loaded `Tuning_Combat` table, falling
 /// back to [`STATUS_PER_PT_DEFAULT`] when the table or key is absent.
 fn resist_per_pt(library: &BlueprintLibrary) -> i64 {
@@ -1653,6 +1838,51 @@ pub fn live_tag(ctx: &SimContext, entity: Entity, tag: &str) -> bool {
     broker
         .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
         .is_some_and(|store| store.has_tag(tag))
+}
+
+/// The declarative mark bonus for one attack: for each ability the attacker
+/// owns, its `parts.MarkBonus` applies only while the defender carries a live
+/// instance of the named status whose payload names the attacker (the entity
+/// that applied the mark). A malformed or absent part, or a mark naming
+/// another entity, contributes `0`; the first matching ability wins (declared
+/// grant order, deterministic).
+pub fn marked_damage_flat(
+    ctx: &SimContext,
+    attacker: Entity,
+    defender: Entity,
+    library: &BlueprintLibrary,
+) -> i64 {
+    let (abilities, store) = {
+        let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+        let abilities = broker
+            .typed_part::<Abilities>(attacker, &PartTypeId::new(PART_ABILITIES))
+            .map(|list| list.list.clone())
+            .unwrap_or_default();
+        let store = broker
+            .typed_part::<StatusEffects>(defender, &PartTypeId::new(PART_STATUS_EFFECTS))
+            .cloned();
+        (abilities, store)
+    };
+    let attacker_bits = i64::try_from(attacker.to_bits().get()).unwrap_or(i64::MAX);
+    for ability in &abilities {
+        let Some(bp) = library.get(ability) else {
+            continue;
+        };
+        let Some(cfg) = bp.part(PART_MARK_BONUS) else {
+            continue;
+        };
+        let Ok(bonus) = parse_part::<MarkBonus>(PART_MARK_BONUS, cfg) else {
+            continue;
+        };
+        if bonus.status.is_empty() || bonus.damage_flat == 0 {
+            continue;
+        }
+        let marked = store.as_ref().map_or(0, |s| s.value(&bonus.status));
+        if marked != 0 && marked == attacker_bits {
+            return bonus.damage_flat;
+        }
+    }
+    0
 }
 
 /// The scheduler's stagger seam: consume one skip-turn credit from `entity`'s
@@ -2457,10 +2687,12 @@ parts.Modifiers = { accuracy = -30 }
                 "Abilities",
                 "AbilityEffective",
                 "AbilityResources",
+                "ChargeMove",
                 "Charges",
                 "Damage",
                 "Derived",
                 "Effect",
+                "MarkBonus",
                 "Modifiers",
                 "Reactive",
                 "Scaling",

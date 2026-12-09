@@ -184,6 +184,11 @@ pub enum TurnAction {
     /// declarative resolution is native (`tessera-core` effect runtime); an
     /// actor with no granted ability cancels the turn without charge.
     UseAbility { target: Entity },
+    /// Use the actor's `Abilities.list[index]` on `target` (cost 1×). The
+    /// policy names the ability; native resolves the index against the granted
+    /// list and enforces the resource/legality invariants. An out-of-range
+    /// index cancels without charge.
+    UseAbilityNamed { index: u16, target: Entity },
     /// A caller-defined action with an explicit integer cost multiple (e.g. 2
     /// for a slow weapon). No event is dispatched; used for debt-boundary
     /// tests and future cost-carrying content.
@@ -196,7 +201,7 @@ impl TurnAction {
     pub fn cost(&self) -> u32 {
         match self {
             TurnAction::Wait | TurnAction::MoveTo(_) | TurnAction::Attack(_) => 1,
-            TurnAction::UseAbility { .. } => 1,
+            TurnAction::UseAbility { .. } | TurnAction::UseAbilityNamed { .. } => 1,
             TurnAction::Costed { cost } => *cost,
         }
     }
@@ -230,6 +235,9 @@ pub struct TurnReport {
     pub energy_after: i64,
     /// Whether this turn started, completed or interrupted a wind-up.
     pub windup: Option<WindupTurn>,
+    /// Whether the skip seam consumed this turn (a stagger cost the actor its
+    /// action). Stays `false` for a stun wait, which consumes no credit.
+    pub skipped: bool,
 }
 
 /// Failures of [`Scheduler::take_turn`] / `advance` — returned, never panicked.
@@ -438,6 +446,7 @@ impl Scheduler {
 
         let mut action = action;
         let mut windup: Option<WindupTurn> = None;
+        let mut skipped = false;
         let cancelled;
 
         // The skip seam runs first: a consumed turn (Staggered) collapses a
@@ -455,6 +464,7 @@ impl Scheduler {
             }
             action = TurnAction::Wait;
             cancelled = false;
+            skipped = true;
         } else if crate::effects::stun_active(ctx, actor) {
             // A live `stun` control status makes every scheduled action a
             // wait: the actor cannot act, but no skip credit is consumed and
@@ -540,6 +550,29 @@ impl Scheduler {
                         None => true,
                     }
                 }
+                TurnAction::UseAbilityNamed { index, target } => {
+                    // The policy named a slot in the granted list; the list is
+                    // authoritative and an out-of-range index cancels without
+                    // charge (never a guess at another ability).
+                    let ability = {
+                        let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+                        broker
+                            .typed_part::<Abilities>(actor, &PartTypeId::new(PART_ABILITIES))
+                            .and_then(|a| a.list.get(index as usize).cloned())
+                    };
+                    match ability {
+                        Some(id) => matches!(
+                            ctx.dispatch(UseAbility {
+                                user: actor,
+                                ability: id,
+                                target,
+                                at: None,
+                            })?,
+                            EventOutcome::Cancelled { .. }
+                        ),
+                        None => true,
+                    }
+                }
                 TurnAction::Costed { .. } => false,
             };
             // A telegraphed use recorded a pending wind-up on this turn.
@@ -565,6 +598,7 @@ impl Scheduler {
             charged: !cancelled,
             energy_after,
             windup,
+            skipped,
         })
     }
 }

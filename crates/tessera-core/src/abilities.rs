@@ -57,6 +57,18 @@ pub const SCALING_KEYS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Scaling {
     pub per_rank: BTreeMap<String, i64>,
+    /// Rank thresholds: a one-time step that applies once the owner's rank in
+    /// the granting skill reaches `rank` (e.g. "thrust max 3 -> 4 at Blade IV").
+    pub thresholds: Vec<RankThreshold>,
+}
+
+/// One rank-threshold step: applied (once) when `current rank >= rank`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RankThreshold {
+    pub rank: i64,
+    #[serde(default)]
+    pub deltas: BTreeMap<String, i64>,
 }
 
 /// Raw deserialize shape; [`Scaling`] validates the key set before it is
@@ -66,6 +78,8 @@ pub struct Scaling {
 struct RawScaling {
     #[serde(default)]
     per_rank: BTreeMap<String, i64>,
+    #[serde(default)]
+    thresholds: Vec<RankThreshold>,
 }
 
 impl Scaling {
@@ -91,8 +105,18 @@ impl<'de> Deserialize<'de> for Scaling {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = RawScaling::deserialize(deserializer)?;
         Scaling::validate_keys(&raw.per_rank).map_err(serde::de::Error::custom)?;
+        for threshold in &raw.thresholds {
+            if threshold.rank < 1 || threshold.rank > MAX_RANK {
+                return Err(serde::de::Error::custom(format!(
+                    "scaling threshold rank {} outside 1..={MAX_RANK}",
+                    threshold.rank
+                )));
+            }
+            Scaling::validate_keys(&threshold.deltas).map_err(serde::de::Error::custom)?;
+        }
         Ok(Scaling {
             per_rank: raw.per_rank,
+            thresholds: raw.thresholds,
         })
     }
 }
@@ -485,9 +509,13 @@ pub struct AbilityDeclaration {
     pub acc_bonus: i64,
     /// Whether the blueprint declares a `parts.Damage` at all.
     pub has_damage: bool,
+    /// Whether that damage part forces a critical (`forced_crit`).
+    pub forced_crit: bool,
     /// The declared damage type (empty when there is no damage part).
     pub dtype: String,
     pub per_rank: BTreeMap<String, i64>,
+    /// The one-time rank-threshold steps (rank + deltas).
+    pub thresholds: Vec<RankThreshold>,
     /// Every skill grant entry that lists this ability: `(skill id, rank)`.
     pub grants: Vec<(String, i64)>,
 }
@@ -516,10 +544,12 @@ impl AbilityDeclaration {
             decl.mult = dmg.mult;
             decl.acc_bonus = dmg.acc_bonus;
             decl.dtype = dmg.dtype;
+            decl.forced_crit = dmg.forced_crit;
         }
         if let Some(cfg) = bp.part(PART_SCALING) {
             let scaling: Scaling = cfg.clone().try_into().ok()?;
             decl.per_rank = scaling.per_rank;
+            decl.thresholds = scaling.thresholds;
         }
         Some(decl)
     }
