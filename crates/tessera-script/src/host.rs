@@ -1035,6 +1035,19 @@ impl ScriptHost {
                             per_rank.set(k.as_str(), *v)?;
                         }
                         tbl.set("per_rank", per_rank)?;
+                        // Rank-threshold steps: a one-time delta set applied
+                        // once the granting skill reaches `rank`. Flattened as
+                        // `{ rank = 4, charges = 1 }` per entry.
+                        let thresholds = lua2.create_table()?;
+                        for (i, threshold) in decl.thresholds.iter().enumerate() {
+                            let entry = lua2.create_table()?;
+                            entry.set("rank", threshold.rank)?;
+                            for (k, v) in &threshold.deltas {
+                                entry.set(k.as_str(), *v)?;
+                            }
+                            thresholds.set(i + 1, entry)?;
+                        }
+                        tbl.set("thresholds", thresholds)?;
                         let grants = lua2.create_table()?;
                         for (i, (skill, rank)) in decl.grants.iter().enumerate() {
                             let entry = lua2.create_table()?;

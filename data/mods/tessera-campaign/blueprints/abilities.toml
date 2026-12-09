@@ -38,7 +38,9 @@ inherits = "Ability"
 parts.Ability = { name = "Point Thrust", kind = "active", target = "adjacent", tags = ["blade", "melee", "pierce"] }
 parts.Charges = { max = 3, recharge = 1200 }
 parts.Damage  = { lo = 4, hi = 8, dtype = "slash", stat = "might", mult = 130, acc_bonus = 15 }
-parts.Scaling = { per_rank = { damage = 1 } }
+# Perfect Counter (Blade IV) raises the thrust pool 3 -> 4: a one-time
+# rank-threshold step, applied by the rules handler once Blade reaches IV.
+parts.Scaling = { per_rank = { damage = 1 }, thresholds = [{ rank = 4, deltas = { charges = 1 } }] }
 
 # Sweeping Cut: a longsword sweep over every enemy on the cells within radius
 # one of the aim cell (the user's own cell when no aim cell is supplied).
@@ -109,17 +111,19 @@ parts.Ability  = { name = "Unbreakable", kind = "reactive", target = "user", tag
 parts.Charges  = { max = 0, recharge = 0, cooldown = 0 }
 parts.Reactive = { on = ["attack_incoming"], once_per_fight = true }
 
-# Perfect Counter: the Blade rank-IV upgrade of the counterattack. A forced
-# crit is the tuning table's 150% multiplier applied to the weapon strike, and
-# every landing hit staggers (the design's "riposte hits crit and stagger").
-# It is granted instead of Riposte on a rank-IV build: the reactive resolver
-# fires the first eligible reactive in declared order, so a build lists this
-# one first.
+# Perfect Counter: the Blade rank-IV upgrade of the counterattack. `forced_crit`
+# resolves every hit as a critical through the combat table's `crit_percent`
+# (a real crit outcome, not a hard-coded multiplier), and every landing hit
+# staggers (the design's "riposte hits crit and stagger"). It is granted
+# instead of Riposte on a rank-IV build: the reactive resolver fires the first
+# eligible reactive in declared order, so a build lists this one first. Its
+# Blade-IV riders also raise Point Thrust's pool 3 -> 4 (see that ability's
+# `thresholds` step).
 [Ability_PerfectCounter]
 inherits = "Ability"
 parts.Ability  = { name = "Perfect Counter", kind = "reactive", target = "adjacent", tags = ["blade", "melee", "counter", "capstone"] }
 parts.Charges  = { max = 0, recharge = 0, cooldown = 800 }
-parts.Damage   = { lo = 4, hi = 8, dtype = "slash", stat = "might", mult = 150, acc_bonus = 0 }
+parts.Damage   = { lo = 4, hi = 8, dtype = "slash", stat = "might", mult = 100, acc_bonus = 0, forced_crit = true }
 parts.Effect   = { applies = ["Status_Staggered"], push = 0, script = "" }
 parts.Reactive = { on = ["missed", "blocked"], once_per_fight = false }
 
@@ -175,14 +179,15 @@ parts.Ability = { name = "Juggernaut", kind = "passive", target = "user", tags =
 # Chivalry
 # ---------------------------------------------------------------------------
 
-# Challenge: mark one enemy. The mark is a refresh status; the design's +2
-# flat damage against the marked target belongs to the attack policy, not to
-# the declarative hit (native owns no per-target damage table).
+# Challenge: mark one enemy. `parts.MarkBonus` carries the design's +2 flat
+# damage against the marked target: the native damage chain reads it through
+# `BeforeHit.damage_flat` when the defender's live mark names the attacker.
 [Ability_Challenge]
 inherits = "Ability"
 parts.Ability = { name = "Challenge", kind = "active", target = "adjacent", tags = ["chivalry", "mark"] }
 parts.Charges = { max = 0, recharge = 0, cooldown = 1200 }
 parts.Effect  = { applies = ["Status_Challenged"], push = 0, potency = 0, value_self = true, script = "" }
+parts.MarkBonus = { status = "Status_Challenged", damage_flat = 2 }
 
 # Charge: a straight-line bull rush. `parts.ChargeMove` is the declarative
 # movement half: native walks the straight ray to the target through the

@@ -1958,7 +1958,8 @@ fn install_default_handlers(
         .and_then(|w| w.tuning_values(tessera_core::combat::TUNING_TABLE))
         .and_then(|values| tessera_core::combat::CombatTuning::from_values(&values).ok())
         .unwrap_or_default();
-    install_base_combat(ctx, combat_tuning);
+    let library = bridge.and_then(|b| b.world()).map(|w| w.library().clone());
+    install_base_combat(ctx, combat_tuning, library);
     // The headless event-log mapping: deterministic `EVENT TakeDamage` /
     // `EVENT ApplyStatus` lines for the declarative ability path (the
     // `EVENT UseAbility` turn line is logged by the sim on the action turn).
@@ -2240,11 +2241,16 @@ fn install_recompute_derived(
 /// When a `TakeDamage` clamps `hp` to zero, the native applicator dispatches
 /// the reserved [`Death`] event exactly once: the "was_alive" guard means a
 /// second hit on an already-dead entity (`hp == 0` at entry) does not re-emit.
-fn install_base_combat(ctx: &mut SimContext, tuning: tessera_core::combat::CombatTuning) {
+fn install_base_combat(
+    ctx: &mut SimContext,
+    tuning: tessera_core::combat::CombatTuning,
+    library: Option<Arc<RwLock<tessera_core::blueprints::BlueprintLibrary>>>,
+) {
     use tessera_core::events::{Death, Health, PART_HEALTH};
     // The ordered attack pipeline: `Attack` legality (EARLY) and resolution
-    // (NORMAL) — hit, block, damage rolls on the named combat stream.
-    tessera_core::combat::install_combat(ctx, tuning);
+    // (NORMAL) — hit, block, damage rolls on the named combat stream. The
+    // library lets the resolution read declarative parts (a mark bonus).
+    tessera_core::combat::install_combat_with_library(ctx, tuning, library);
     // TakeDamage applicator: the actual native damage the base hit inflicts.
     ctx.register::<TakeDamage>(NORMAL, |ctx, ev| {
         let mut reduce = false;

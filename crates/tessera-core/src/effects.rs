@@ -76,6 +76,9 @@ pub const PART_MODIFIERS: &str = "Modifiers";
 /// declarative movement half of a line-charging ability. Native owns the walk
 /// (straight Chebyshev ray, occupancy legality, the origin-cell veto).
 pub const PART_CHARGE_MOVE: &str = "ChargeMove";
+/// `parts.MarkBonus`: `{ status = "Status_X", damage_flat = 2 }` — the flat
+/// damage an ability adds against its own marked target.
+pub const PART_MARK_BONUS: &str = "MarkBonus";
 /// `parts.Derived`: the rebuild-only derived-stat cache (never computed by
 /// native code; invalidation clears it, rules scripts rewrite it).
 pub const PART_DERIVED: &str = "Derived";
@@ -167,6 +170,11 @@ pub struct Damage {
     /// terms and before any crit step.
     #[serde(default = "neutral_mult")]
     pub mult: i64,
+    /// Resolve the hit as a critical: the multiplier step applies the combat
+    /// table's `crit_percent` on top of `mult` (a forced-crit counter). The
+    /// roll is never consulted — this is a declaration, not a chance.
+    #[serde(default)]
+    pub forced_crit: bool,
 }
 
 /// The neutral damage multiplier for a `parts.Damage` that omits `mult`.
@@ -220,6 +228,21 @@ pub struct ChargeMove {
     pub range: i64,
     #[serde(default)]
     pub block_tags: Vec<String>,
+}
+
+/// `parts.MarkBonus`: flat damage an ability adds against a target it has
+/// marked. `status` names the mark status id; the bonus applies only while the
+/// defender carries a live instance of it whose payload (`value`) names the
+/// attacking entity — i.e. the attacker is the one who applied the mark. The
+/// native damage chain reads it through `BeforeHit.damage_flat`; the numbers
+/// stay content-declared.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkBonus {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub damage_flat: i64,
 }
 
 /// `parts.Derived`: the rebuild-only derived-stat cache. Native code never
@@ -781,6 +804,7 @@ pub fn register_all(registry: &mut PartRegistry) -> Result<(), PartError> {
     crate::kinds::register::<Abilities>(registry, PART_ABILITIES)?;
     crate::kinds::register::<Charges>(registry, PART_CHARGES)?;
     crate::kinds::register::<ChargeMove>(registry, PART_CHARGE_MOVE)?;
+    crate::kinds::register::<MarkBonus>(registry, PART_MARK_BONUS)?;
     crate::kinds::register::<Damage>(registry, PART_DAMAGE)?;
     crate::kinds::register::<Derived>(registry, PART_DERIVED)?;
     crate::kinds::register::<Effect>(registry, PART_EFFECT)?;
@@ -1209,6 +1233,10 @@ struct AbilityNumbers {
     mult: i64,
     dtype: String,
     cooldown: i64,
+    /// The declaration forces a critical (the `parts.Damage.forced_crit` key):
+    /// the combat table's `crit_percent` applies on top of `mult`. Structural,
+    /// read from the blueprint (never cached), like `has_damage`.
+    forced_crit: bool,
 }
 
 /// Resolve the effective values for `ability` on `user`. A cache entry wins; a
@@ -1239,11 +1267,13 @@ fn effective_numbers(
         mult: 100,
         dtype: String::new(),
         cooldown: 0,
+        forced_crit: false,
     };
     if let Some(decl) = declaration {
         numbers.cooldown = decl.cooldown;
         numbers.mult = if decl.mult == 0 { 100 } else { decl.mult };
         numbers.dtype = decl.dtype;
+        numbers.forced_crit = decl.forced_crit;
         if decl.has_damage {
             numbers.damage = Some((decl.lo, decl.hi));
         }
@@ -1435,7 +1465,10 @@ fn resolve_ability_now(
             let stream = ctx.stream(COMBAT_STREAM_LABEL);
             let span = ((hi - lo) + 1).max(1) as u32;
             let rolled = lo + i64::from(stream.below(span));
-            let amount = rolled * numbers.mult / 100;
+            let mut amount = rolled * numbers.mult / 100;
+            if numbers.forced_crit {
+                amount = amount * crit_percent(&lib) / 100;
+            }
             let _ = ctx.dispatch(TakeDamage {
                 target,
                 amount: i32::try_from(amount).unwrap_or(i32::MAX),
@@ -1695,6 +1728,27 @@ fn effective_duration(ctx: &SimContext, target: Entity, decl: &Status) -> i64 {
     (decl.duration.saturating_mul(factor) / 100).max(decl.duration / 4)
 }
 
+/// The crit multiplier from the loaded `Tuning_Combat` table (`crit_percent`),
+/// falling back to the default combat table's 150 when the table or key is
+/// absent. Read only by a forced-crit ability declaration; the roll path reads
+/// the same table through [`crate::combat::CombatTuning`].
+fn crit_percent(library: &BlueprintLibrary) -> i64 {
+    const DEFAULT_CRIT_PERCENT: i64 = 150;
+    let Some(bp) = library.get(crate::combat::TUNING_TABLE) else {
+        return DEFAULT_CRIT_PERCENT;
+    };
+    let Some(cfg) = bp.part("Tuning") else {
+        return DEFAULT_CRIT_PERCENT;
+    };
+    let Ok(tuning) = parse_part::<crate::kinds::Tuning>("Tuning", cfg) else {
+        return DEFAULT_CRIT_PERCENT;
+    };
+    match tuning.values.get("crit_percent") {
+        Some(crate::kinds::TuningValue::Int(n)) => *n,
+        _ => DEFAULT_CRIT_PERCENT,
+    }
+}
+
 /// The `status_per_pt` value from the loaded `Tuning_Combat` table, falling
 /// back to [`STATUS_PER_PT_DEFAULT`] when the table or key is absent.
 fn resist_per_pt(library: &BlueprintLibrary) -> i64 {
@@ -1784,6 +1838,51 @@ pub fn live_tag(ctx: &SimContext, entity: Entity, tag: &str) -> bool {
     broker
         .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
         .is_some_and(|store| store.has_tag(tag))
+}
+
+/// The declarative mark bonus for one attack: for each ability the attacker
+/// owns, its `parts.MarkBonus` applies only while the defender carries a live
+/// instance of the named status whose payload names the attacker (the entity
+/// that applied the mark). A malformed or absent part, or a mark naming
+/// another entity, contributes `0`; the first matching ability wins (declared
+/// grant order, deterministic).
+pub fn marked_damage_flat(
+    ctx: &SimContext,
+    attacker: Entity,
+    defender: Entity,
+    library: &BlueprintLibrary,
+) -> i64 {
+    let (abilities, store) = {
+        let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+        let abilities = broker
+            .typed_part::<Abilities>(attacker, &PartTypeId::new(PART_ABILITIES))
+            .map(|list| list.list.clone())
+            .unwrap_or_default();
+        let store = broker
+            .typed_part::<StatusEffects>(defender, &PartTypeId::new(PART_STATUS_EFFECTS))
+            .cloned();
+        (abilities, store)
+    };
+    let attacker_bits = i64::try_from(attacker.to_bits().get()).unwrap_or(i64::MAX);
+    for ability in &abilities {
+        let Some(bp) = library.get(ability) else {
+            continue;
+        };
+        let Some(cfg) = bp.part(PART_MARK_BONUS) else {
+            continue;
+        };
+        let Ok(bonus) = parse_part::<MarkBonus>(PART_MARK_BONUS, cfg) else {
+            continue;
+        };
+        if bonus.status.is_empty() || bonus.damage_flat == 0 {
+            continue;
+        }
+        let marked = store.as_ref().map_or(0, |s| s.value(&bonus.status));
+        if marked != 0 && marked == attacker_bits {
+            return bonus.damage_flat;
+        }
+    }
+    0
 }
 
 /// The scheduler's stagger seam: consume one skip-turn credit from `entity`'s
@@ -2593,6 +2692,7 @@ parts.Modifiers = { accuracy = -30 }
                 "Damage",
                 "Derived",
                 "Effect",
+                "MarkBonus",
                 "Modifiers",
                 "Reactive",
                 "Scaling",

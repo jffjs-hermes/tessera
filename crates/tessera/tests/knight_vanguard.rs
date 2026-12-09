@@ -253,8 +253,31 @@ fn bulwark_and_chivalry_abilities_carry_their_declared_numbers() {
         vec!["Status_Challenged".to_string()]
     );
     assert!(challenge_effect.value_self);
+    let challenge_bonus: tessera_core::effects::MarkBonus = library_part(
+        &world,
+        "Ability_Challenge",
+        tessera_core::effects::PART_MARK_BONUS,
+    );
+    assert_eq!(challenge_bonus.status, "Status_Challenged");
+    assert_eq!(
+        challenge_bonus.damage_flat, 2,
+        "Challenge's +2 vs the marked"
+    );
     let challenged: Status = library_part(&world, "Status_Challenged", "Status");
     assert_eq!(challenged.duration, 800);
+
+    // Point Thrust: 3 charges that Blade IV (Perfect Counter's rider) raises
+    // to 4 through a one-time rank-threshold step.
+    let thrust_scaling: tessera_core::abilities::Scaling =
+        library_part(&world, "Ability_PointThrust", "Scaling");
+    assert_eq!(thrust_scaling.per_rank.get("damage"), Some(&1));
+    assert_eq!(thrust_scaling.thresholds.len(), 1);
+    assert_eq!(thrust_scaling.thresholds[0].rank, 4);
+    assert_eq!(
+        thrust_scaling.thresholds[0].deltas.get("charges"),
+        Some(&1),
+        "Blade IV raises the thrust pool 3 -> 4"
+    );
 
     // Last Stand: the 500 GT / 6000 GT capstone with the HP floor.
     let last_stand_charges: Charges = library_part(&world, "Ability_LastStand", PART_CHARGES);
@@ -278,13 +301,19 @@ fn bulwark_and_chivalry_abilities_carry_their_declared_numbers() {
         library_part(&world, "Status_Steadfast", "Modifiers");
     assert_eq!(steadfast_mods.get("ac").map(|m| m.add), Some(6));
 
-    // Perfect Counter: Blade IV's 800 GT forced-crit counter that staggers.
+    // Perfect Counter: Blade IV's 800 GT forced-crit counter that staggers. The
+    // crit is a real crit outcome (`forced_crit` through the combat table's
+    // `crit_percent`), so the damage part itself stays on the neutral 100%.
     let perfect: Ability = library_part(&world, "Ability_PerfectCounter", "Ability");
     assert_eq!(perfect.kind, AbilityKind::Reactive);
     let perfect_charges: Charges = library_part(&world, "Ability_PerfectCounter", PART_CHARGES);
     assert_eq!((perfect_charges.max, perfect_charges.cooldown), (0, 800));
     let perfect_damage: Damage = library_part(&world, "Ability_PerfectCounter", PART_DAMAGE);
-    assert_eq!(perfect_damage.mult, 150);
+    assert_eq!(perfect_damage.mult, 100);
+    assert!(
+        perfect_damage.forced_crit,
+        "Perfect Counter resolves as a critical"
+    );
     let perfect_effect: Effect = library_part(&world, "Ability_PerfectCounter", PART_EFFECT);
     assert_eq!(perfect_effect.applies, vec!["Status_Staggered".to_string()]);
     let perfect_reactive: tessera_core::abilities::Reactive = library_part(
@@ -724,6 +753,218 @@ fn challenge_marks_the_target_with_the_challenger_id() {
         store.instances("Status_Challenged")[0].value,
         i64::try_from(a.knight.to_bits().get()).unwrap(),
         "the mark names its challenger"
+    );
+}
+
+/// A duel context with the real attack pipeline installed over the shipped
+/// content library. The shared `combat` stream is primed at construction so a
+/// preceding ability use can never shift the attack's draw sequence: two
+/// duels built with the same seed resolve the same rolls.
+struct Duel {
+    world: Arc<World>,
+    broker: Arc<RwLock<EntityBroker>>,
+    ctx: SimContext,
+    knight: Entity,
+    goblin: Entity,
+    damage: Arc<std::sync::Mutex<Vec<i32>>>,
+}
+
+fn duel(seed: u64) -> Duel {
+    let (world, broker, _bridge) = load_content_world();
+    let mut ctx = SimContext::shared(
+        broker.clone(),
+        arena_zone(BTreeMap::new()),
+        SimRng::from_seed(seed),
+    );
+    install_native_effects(&mut ctx, world.library().clone());
+    tessera_core::combat::install_combat_with_library(
+        &mut ctx,
+        tessera_core::combat::CombatTuning::default(),
+        Some(world.library().clone()),
+    );
+    // Prime the named stream before any dispatch (identical in both duels).
+    ctx.stream(tessera_core::combat::COMBAT_STREAM);
+    let damage = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = damage.clone();
+    ctx.register_observer::<TakeDamage>(
+        tessera_core::events::LATE,
+        move |_ctx, ev: &TakeDamage| {
+            sink.lock().unwrap().push(ev.amount);
+        },
+    );
+    let mut b = broker.write().unwrap();
+    let knight = spawn_at(&world, &mut b, "Knight", 5, 5);
+    let goblin = spawn_at(&world, &mut b, "Goblin", 6, 5);
+    drop(b);
+    Duel {
+        world,
+        broker,
+        ctx,
+        knight,
+        goblin,
+        damage,
+    }
+}
+
+impl Duel {
+    fn grant(&self, entity: Entity, ability: &str) {
+        let mut b = self.broker.write().unwrap();
+        let mut list = b
+            .typed_part::<Abilities>(entity, &PartTypeId::new(PART_ABILITIES))
+            .cloned()
+            .unwrap_or_default();
+        if !list.list.iter().any(|a| a == ability) {
+            list.list.push(ability.to_string());
+        }
+        b.insert_part(entity, PART_ABILITIES, Box::new(list))
+            .unwrap();
+        let lib = self.world.library().read().expect("library lock");
+        grant_ability_resources(&mut b, &lib, entity, ability).expect("grant ability");
+    }
+
+    fn attack(&mut self) -> i64 {
+        let before = self.damage.lock().unwrap().len();
+        let outcome = self
+            .ctx
+            .dispatch(Attack {
+                attacker: self.knight,
+                defender: self.goblin,
+            })
+            .expect("attack dispatch");
+        assert!(
+            !matches!(outcome, EventOutcome::Cancelled { .. }),
+            "the attack is legal"
+        );
+        let rolls = self.damage.lock().unwrap();
+        rolls[before..].iter().map(|v| i64::from(*v)).sum()
+    }
+
+    fn challenge(&mut self) -> bool {
+        let out = self
+            .ctx
+            .dispatch(UseAbility {
+                user: self.knight,
+                ability: "Ability_Challenge".to_string(),
+                target: self.goblin,
+                at: None,
+            })
+            .expect("challenge");
+        !matches!(out, EventOutcome::Cancelled { .. })
+    }
+}
+
+#[test]
+fn challenge_carries_two_flat_damage_into_the_attack_chain() {
+    // The declarative seam: a live mark naming the challenger carries +2 flat.
+    let mut probe = duel(3);
+    probe.grant(probe.knight, "Ability_Challenge");
+    assert!(probe.challenge());
+    {
+        let lib = probe.world.library().read().expect("library lock");
+        assert_eq!(
+            tessera_core::effects::marked_damage_flat(&probe.ctx, probe.knight, probe.goblin, &lib),
+            2,
+            "Challenge's mark carries +2 flat against the marked target"
+        );
+    }
+    drop(probe);
+
+    // End to end: two identically seeded duels, one with the mark, differ by
+    // exactly that +2 on a landed attack (the chain adds
+    // `BeforeHit.damage_flat` to the flat slot before the crit step).
+    let mut matched = false;
+    for seed in 1..=40u64 {
+        let plain_damage = duel(seed).attack();
+        if plain_damage == 0 {
+            continue; // the roll missed: try the next seed
+        }
+        let mut marked = duel(seed);
+        marked.grant(marked.knight, "Ability_Challenge");
+        assert!(marked.challenge());
+        let marked_damage = marked.attack();
+        assert_eq!(
+            marked_damage - plain_damage,
+            2,
+            "the marked target takes the design's +2 flat (seed {seed})"
+        );
+        matched = true;
+        break;
+    }
+    assert!(matched, "some seed lets the attack land");
+}
+
+#[test]
+fn perfect_counter_rank_raises_the_thrust_pool_at_blade_four() {
+    let (world, broker, bridge) = load_content_world();
+    let mut b = broker.write().unwrap();
+    let knight = spawn_at(&world, &mut b, "Knight", 5, 5);
+    drop(b);
+    let mut sim = Sim::from_shared(
+        broker.clone(),
+        Some(bridge),
+        arena_zone(BTreeMap::new()),
+        knight,
+        None,
+    );
+    let pool_max = |broker: &Arc<RwLock<EntityBroker>>| -> i64 {
+        let b = broker.read().unwrap();
+        b.typed_part::<AbilityResources>(knight, &PartTypeId::new(PART_ABILITY_RESOURCES))
+            .and_then(|p| p.state("Ability_PointThrust").map(|s| s.max))
+            .expect("thrust pool")
+    };
+    {
+        let mut b = broker.write().unwrap();
+        let lib = world.library().read().expect("library lock");
+        for ability in ["Ability_PointThrust", "Ability_PerfectCounter"] {
+            let mut list = b
+                .typed_part::<Abilities>(knight, &PartTypeId::new(PART_ABILITIES))
+                .cloned()
+                .unwrap_or_default();
+            list.list.push(ability.to_string());
+            b.insert_part(knight, PART_ABILITIES, Box::new(list))
+                .unwrap();
+            grant_ability_resources(&mut b, &lib, knight, ability).expect("grant");
+        }
+    }
+
+    // Blade III: the reference 3-charge pool, no threshold reached.
+    {
+        let mut b = broker.write().unwrap();
+        b.insert_part(
+            knight,
+            tessera_core::abilities::PART_SKILLS,
+            Box::new(Skills {
+                ranks: BTreeMap::from([
+                    ("Skill_Blade".to_string(), 3),
+                    ("Skill_ShieldCraft".to_string(), 3),
+                ]),
+            }) as Box<dyn Part>,
+        )
+        .unwrap();
+    }
+    sim.recompute_live();
+    assert_eq!(pool_max(&broker), 3, "Blade III keeps the 3-charge pool");
+
+    // Blade IV (Perfect Counter): the one-time threshold step adds a charge.
+    {
+        let mut b = broker.write().unwrap();
+        b.insert_part(
+            knight,
+            tessera_core::abilities::PART_SKILLS,
+            Box::new(Skills {
+                ranks: BTreeMap::from([
+                    ("Skill_Blade".to_string(), 4),
+                    ("Skill_ShieldCraft".to_string(), 3),
+                ]),
+            }) as Box<dyn Part>,
+        )
+        .unwrap();
+    }
+    sim.recompute_live();
+    assert_eq!(
+        pool_max(&broker),
+        4,
+        "Blade IV's Perfect Counter rider raises Point Thrust's max to 4"
     );
 }
 

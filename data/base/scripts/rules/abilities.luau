@@ -8,6 +8,8 @@
 -- effective numbers from the authored declaration plus its per-rank steps:
 --
 --   delta   = per_rank[key] * (current rank - granting rank)
+--             + the sum of every `thresholds` entry whose rank is reached
+--               (a one-time step, e.g. "Point Thrust max 3 -> 4 at Blade IV")
 --   charges = max + delta("charges")                 (charge-pool abilities)
 --   recharge= recharge + recharge * delta("recharge_pct") // 100
 --   cooldown= cooldown + cooldown * delta("recharge_pct") // 100
@@ -42,8 +44,18 @@ engine.on("RecomputeAbilities", engine.NORMAL, function(ev)
       local steps = current - granted
       if steps < 0 then steps = 0 end
 
+      -- A `thresholds` entry is a one-time step: once the owner's rank in the
+      -- granting skill reaches `rank`, its deltas add to every step count.
+      local function threshold_delta(key)
+        local total = 0
+        for _, t in ipairs(decl.thresholds or {}) do
+          if current >= t.rank then total = total + (t[key] or 0) end
+        end
+        return total
+      end
+
       local function delta(key)
-        return (decl.per_rank[key] or 0) * steps
+        return (decl.per_rank[key] or 0) * steps + threshold_delta(key)
       end
 
       local max = decl.max
