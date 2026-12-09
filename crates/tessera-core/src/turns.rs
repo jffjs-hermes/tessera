@@ -948,7 +948,7 @@ parts.Modifiers = { skip_turns = 1 }
 
     #[test]
     fn use_ability_turn_spends_one_charge_and_resolves_declaratively() {
-        use crate::effects::{Charges, PART_CHARGES, install_native_effects};
+        use crate::effects::install_native_effects;
         use crate::rng::SimRng;
         let lib = ability_library();
 
@@ -1000,9 +1000,12 @@ parts.Modifiers = { skip_turns = 1 }
             .broker
             .read()
             .unwrap_or_else(|p| p.into_inner())
-            .typed_part::<Charges>(user, &PartTypeId::new(PART_CHARGES))
-            .expect("pool")
-            .clone();
+            .typed_part::<crate::abilities::AbilityResources>(
+                user,
+                &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES),
+            )
+            .and_then(|p| p.state("Ability_ShieldBash").cloned())
+            .expect("pool");
         assert_eq!(pool.charges, 2);
 
         // The declarative seam resolved: the target was pushed one tile away
@@ -1024,7 +1027,7 @@ parts.Modifiers = { skip_turns = 1 }
 
     #[test]
     fn use_ability_turn_cancels_without_a_granted_ability() {
-        use crate::effects::{Charges, PART_CHARGES, install_native_effects};
+        use crate::effects::install_native_effects;
         use crate::rng::SimRng;
         let lib = ability_library();
         let mut broker = EntityBroker::new();
@@ -1053,7 +1056,10 @@ parts.Modifiers = { skip_turns = 1 }
             ctx.broker
                 .read()
                 .unwrap_or_else(|p| p.into_inner())
-                .typed_part::<Charges>(user, &PartTypeId::new(PART_CHARGES))
+                .typed_part::<crate::abilities::AbilityResources>(
+                    user,
+                    &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES)
+                )
                 .is_none()
         );
     }

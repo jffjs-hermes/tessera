@@ -11,7 +11,7 @@
 --
 -- State read via the whitelisted seam:
 --   - Health            (existing native part read)
---   - Charges           (native part read: max / recharge / charges)
+--   - AbilityResources  (native part read: one "<ability>.<field>" entry per pool)
 --   - StatusEffects     (native part read: status id -> skip-turn total)
 --   - engine.tuning     ("Tuning_Combat": goblin_hp, bash_lo, bash_hi)
 
@@ -50,9 +50,10 @@ engine.on("ActorTurnStart", engine.NORMAL, function(ev)
 
   -- Condition 3: the attacker's native charge pool spent exactly one
   -- (3 -> 2 after one UseAbility).
-  local charges = engine.get_part(engine.player(), "Charges")
-  check(("charges=%d"):format(charges and charges.charges or -1),
-        charges ~= nil and charges.charges == 2)
+  local pools = engine.get_part(engine.player(), "AbilityResources")
+  local charges = pools and pools["Ability_ShieldBash.charges"]
+  check(("charges=%d"):format(charges or -1),
+        charges == 2)
 
   -- Condition 4: the stagger skip is visible across turns through the
   -- scheduler seam — the first bashed turn still owes one skip, later turns

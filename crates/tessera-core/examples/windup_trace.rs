@@ -20,9 +20,7 @@ use std::sync::{Arc, RwLock};
 use hecs::Entity;
 use tessera_core::blueprints::BlueprintLibrary;
 use tessera_core::ecs::{EntityBroker, PartRegistry, PartTypeId};
-use tessera_core::effects::{
-    Charges, PART_CHARGES, grant_ability_resources, install_native_effects,
-};
+use tessera_core::effects::{grant_ability_resources, install_native_effects};
 use tessera_core::events::{
     ApplyStatus, Death, LATE, PART_POSITION, Point, Position, SimContext, TakeDamage,
 };
@@ -183,8 +181,11 @@ fn main() {
         .broker
         .read()
         .unwrap_or_else(|p| p.into_inner())
-        .typed_part::<Charges>(w.actor, &PartTypeId::new(PART_CHARGES))
-        .map(|c| c.charges)
+        .typed_part::<tessera_core::abilities::AbilityResources>(
+            w.actor,
+            &PartTypeId::new(tessera_core::abilities::PART_ABILITY_RESOURCES),
+        )
+        .and_then(|p| p.state("Ability_TestSlam").map(|s| s.charges))
         .unwrap_or(-1);
     println!("scenario 1: charges after completion = {charges} (started 2)\n");
 
