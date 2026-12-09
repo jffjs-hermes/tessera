@@ -633,6 +633,13 @@ pub fn install_combat(ctx: &mut SimContext, tuning: CombatTuning) {
                 .unwrap_or(0),
             weapon: weapon.clone(),
         };
+        let mut combat = part::<Combat>(ctx, ev.defender, PART_COMBAT).unwrap_or_default();
+        // A live `block_double` status instance doubles the shield's block
+        // chance for its window (a raised-shield stance). Tag-driven, generic:
+        // entirely content-declared, capped at a certain block.
+        if crate::effects::live_tag(ctx, ev.defender, "block_double") {
+            combat.block = (combat.block * 2).min(100);
+        }
         let defender = DefenseInputs {
             defense: part::<crate::effects::Derived>(
                 ctx,
@@ -641,7 +648,7 @@ pub fn install_combat(ctx: &mut SimContext, tuning: CombatTuning) {
             )
             .and_then(|d| d.values.get("defense").copied())
             .unwrap_or(0),
-            combat: part::<Combat>(ctx, ev.defender, PART_COMBAT).unwrap_or_default(),
+            combat,
         };
         let mut hit_pct = hit_chance(&tuning, attacker.accuracy, defender.defense);
 

@@ -16,7 +16,17 @@ parts.Render = { tile = "creature.knight" }
 parts.Health = { hp = 50 }
 parts.Attributes = { might = 14, agility = 9, toughness = 13, will = 8, intellect = 11 }
 parts.Level = { level = 3 }
-parts.Bonuses = { accuracy = 3, damage_flat = 1 }
+# The Blade cloud: the passive accuracy term comes from the rules script's
+# skill read, not from an authored bonus. The flat damage bonus stays authored
+# here because the native damage chain reads `Bonuses.damage_flat` directly (the
+# script has no damage slot to write); the comment records the split.
+parts.Bonuses = { damage_flat = 1 }
+# The rank table the rules scripts read and the ability list the grant seam
+# stamps. Ranks here are the reference level-3 build: Blade II (Swordsmanship,
+# Riposte, Point Thrust) and Shield Craft III (Shield Training, Shield Bash,
+# Raise Shield, Counterweight).
+parts.Skills = { ranks = { Skill_Blade = 2, Skill_ShieldCraft = 3 } }
+parts.Abilities = { list = ["Ability_Swordsmanship", "Ability_Riposte", "Ability_PointThrust", "Ability_ShieldTraining", "Ability_ShieldBash", "Ability_RaiseShield", "Ability_Counterweight"] }
 parts.Equipment = { main_hand = "Item_Longsword", off_hand = "Item_RoundShield", head = "Item_HalfHelm", body = "Item_MailHauberk", arms = "Item_MailSleeves", legs = "Item_MailBoots" }
 # The resolved wielded profile the attack resolver reads. Equipment holds the
 # blueprint id; the native resolver reads one typed profile, so the two are

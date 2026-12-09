@@ -662,6 +662,17 @@ impl StatusEffects {
         self.applied.keys()
     }
 
+    /// Whether any live instance carries the authored tag `tag`. Content tags
+    /// are snapshotted per instance at application time, so this reads exactly
+    /// what was applied even after a hot reload. Tag-driven native seams
+    /// (`block_double`, `no_move`, `no_push`) query this.
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.applied
+            .values()
+            .flat_map(|v| v.iter())
+            .any(|i| i.tags.iter().any(|t| t == tag))
+    }
+
     /// The total skip-turn control value across this entity's instances
     /// (sum over instances; the scheduler consumes one credit per skipped
     /// action via [`Self::consume_skip_turn`]).
@@ -904,7 +915,7 @@ pub fn install_native_effects(ctx: &mut SimContext, library: Arc<RwLock<Blueprin
     // there (the start turn commits nothing).
     let completed_lib = library.clone();
     ctx.register::<WindupCompleted>(NORMAL, move |ctx, ev| {
-        resolve_ability_now(ctx, ev.actor, &ev.ability, ev.target, &completed_lib)
+        resolve_ability_now(ctx, ev.actor, &ev.ability, ev.target, None, &completed_lib)
     });
     // Death cancels a pending telegraph: the observer runs LATE, while the
     // entity is still alive and before the scheduler removes the actor, so the
@@ -950,6 +961,17 @@ pub fn install_native_effects(ctx: &mut SimContext, library: Arc<RwLock<Blueprin
     let incoming_lib = library.clone();
     ctx.register::<Attack>(EARLY, move |ctx, ev| {
         consume_incoming_reactive(ctx, ev.defender, ev.attacker, &incoming_lib)
+    });
+    // Tag-driven movement seam: while the actor carries a live `no_move`
+    // status instance, its own moves are refused (a deliberate block stance
+    // pins the bearer in place). A push dispatches `Move` on the displaced
+    // entity, so the same check also refuses forced movement.
+    ctx.register::<Move>(EARLY, |ctx, ev| {
+        if live_tag(ctx, ev.actor, "no_move") {
+            HandlerAction::Cancel
+        } else {
+            HandlerAction::Continue
+        }
     });
     // A successful status application/expiry dirties the target's derived
     // stats: clear the cache immediately and
@@ -1058,7 +1080,7 @@ fn resolve_use_ability(
         return HandlerAction::Continue;
     }
 
-    resolve_ability_now(ctx, ev.user, &ev.ability, ev.target, library)
+    resolve_ability_now(ctx, ev.user, &ev.ability, ev.target, ev.at, library)
 }
 
 /// The owner's granted ability ids in declared order (the resolution order).
@@ -1115,7 +1137,7 @@ fn resolve_reactive(
         if !allowed {
             continue;
         }
-        let _ = resolve_ability_now(ctx, owner, &ability, attacker, library);
+        let _ = resolve_ability_now(ctx, owner, &ability, attacker, None, library);
         return;
     }
 }
@@ -1272,6 +1294,7 @@ fn resolve_ability_now(
     user: Entity,
     ability: &str,
     target: Entity,
+    at: Option<Point>,
     library: &Arc<RwLock<BlueprintLibrary>>,
 ) -> HandlerAction {
     let lib = library.read().unwrap_or_else(|p| p.into_inner());
@@ -1283,6 +1306,28 @@ fn resolve_ability_now(
     // raw declaration (an ability without scaling stays script-free). The
     // read is a plain part lookup — no script call on the resolution path.
     let numbers = effective_numbers(ctx, user, ability, &lib);
+
+    // The target set: a `line`/`area` mode resolves every entity in the native
+    // legal set, in targeting order; every other mode resolves the single
+    // caller-chosen target. An empty legal set cancels before any draw.
+    let target_mode = match bp.part(PART_ABILITY) {
+        None => AbilityTarget::User,
+        Some(cfg) => match parse_part::<Ability>(PART_ABILITY, cfg) {
+            Ok(ability) => ability.target,
+            Err(_) => return HandlerAction::Cancel,
+        },
+    };
+    let targets: Vec<Entity> = if matches!(
+        target_mode,
+        AbilityTarget::Line { .. } | AbilityTarget::Area { .. }
+    ) {
+        match ctx.legal_targets(user, target_mode, at) {
+            Ok(legal) if !legal.is_empty() => legal,
+            _ => return HandlerAction::Cancel,
+        }
+    } else {
+        vec![target]
+    };
 
     // Resource path: commit one use of this ability's pool at the current
     // game time (lazy accrual first, then the charge/cooldown spend). A
@@ -1305,46 +1350,53 @@ fn resolve_ability_now(
         return HandlerAction::Cancel;
     }
 
-    // Damage: roll the effective `lo..=hi`, scale by the effective multiplier,
-    // dispatch TakeDamage. A malformed range cancels.
-    if let Some((lo, hi)) = numbers.damage {
-        if lo > hi {
-            return HandlerAction::Cancel;
-        }
-        let stream = ctx.stream(COMBAT_STREAM_LABEL);
-        let span = ((hi - lo) + 1).max(1) as u32;
-        let rolled = lo + i64::from(stream.below(span));
-        let amount = rolled * numbers.mult / 100;
-        let _ = ctx.dispatch(TakeDamage {
-            target,
-            amount: i32::try_from(amount).unwrap_or(i32::MAX),
-            source: DamageSource::Attack,
-            dtype: numbers.dtype,
-        });
-    }
+    let effect = match bp.part(PART_EFFECT) {
+        None => None,
+        Some(cfg) => match parse_part::<Effect>(PART_EFFECT, cfg) {
+            Ok(eff) => Some(eff),
+            Err(_) => return HandlerAction::Cancel,
+        },
+    };
 
-    // Effect: apply statuses in declared order, then push.
-    if let Some(cfg) = bp.part(PART_EFFECT) {
-        let Ok(eff) = parse_part::<Effect>(PART_EFFECT, cfg) else {
-            return HandlerAction::Cancel;
-        };
-        for status in &eff.applies {
-            let _ = ctx.dispatch(ApplyStatus {
+    // Per target in targeting order: roll the effective `lo..=hi`, scale by the
+    // effective multiplier, dispatch TakeDamage; then apply the declared
+    // statuses in declared order and push. A malformed range cancels.
+    for target in targets {
+        if let Some((lo, hi)) = numbers.damage {
+            if lo > hi {
+                return HandlerAction::Cancel;
+            }
+            let stream = ctx.stream(COMBAT_STREAM_LABEL);
+            let span = ((hi - lo) + 1).max(1) as u32;
+            let rolled = lo + i64::from(stream.below(span));
+            let amount = rolled * numbers.mult / 100;
+            let _ = ctx.dispatch(TakeDamage {
                 target,
-                status: status.clone(),
-                potency: eff.potency,
-                value: 0,
+                amount: i32::try_from(amount).unwrap_or(i32::MAX),
+                source: DamageSource::Attack,
+                dtype: numbers.dtype.clone(),
             });
         }
-        if eff.push > 0
-            && let Some(to) = resolve_push_dest(ctx, user, target, eff.push)
-            && let Some(from) = ctx.position(target)
-        {
-            let _ = ctx.dispatch(Move {
-                actor: target,
-                from: Point::new(from.x, from.y),
-                to,
-            });
+
+        if let Some(eff) = &effect {
+            for status in &eff.applies {
+                let _ = ctx.dispatch(ApplyStatus {
+                    target,
+                    status: status.clone(),
+                    potency: eff.potency,
+                    value: 0,
+                });
+            }
+            if eff.push > 0
+                && let Some(to) = resolve_push_dest(ctx, user, target, eff.push)
+                && let Some(from) = ctx.position(target)
+            {
+                let _ = ctx.dispatch(Move {
+                    actor: target,
+                    from: Point::new(from.x, from.y),
+                    to,
+                });
+            }
         }
     }
     HandlerAction::Continue
@@ -1360,6 +1412,11 @@ fn resolve_push_dest(
     target: Entity,
     distance: i64,
 ) -> Option<Point> {
+    // A live `no_push` instance refuses displacement: the effect part still
+    // resolves (its statuses apply), only the move is refused.
+    if live_tag(ctx, target, "no_push") {
+        return None;
+    }
     let up = ctx.position(user)?;
     let tp = ctx.position(target)?;
     let dx = (tp.x - up.x).signum();
@@ -1586,6 +1643,16 @@ pub fn hp_floor(ctx: &SimContext, entity: Entity) -> i64 {
     broker
         .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
         .map_or(0, |store| store.hp_floor())
+}
+
+/// Whether `entity` carries a live status instance tagged `tag`. The
+/// tag-driven native seams (`block_double`, `no_move`, `no_push`) read this;
+/// a missing store is simply "no tag".
+pub fn live_tag(ctx: &SimContext, entity: Entity, tag: &str) -> bool {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
+        .is_some_and(|store| store.has_tag(tag))
 }
 
 /// The scheduler's stagger seam: consume one skip-turn credit from `entity`'s

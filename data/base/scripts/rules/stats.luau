@@ -107,6 +107,14 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
   end
   local level = engine.get_part(ev.target, "Level")
   local bonuses = engine.get_part(ev.target, "Bonuses") or {}
+  local skills = engine.get_part(ev.target, "Skills") or {}
+
+  -- Skill passives. Swordsmanship (Blade rank I) adds +3 accuracy; the damage
+  -- half of the passive stays on the authored Bonuses flat, which is the only
+  -- damage slot the native attack chain reads. Shield Training's block slot is
+  -- calibrated to +0 on the reference build, so no term is added here.
+  local skill_accuracy = 0
+  if (skills.Skill_Blade or 0) >= 1 then skill_accuracy = 3 end
 
   local lvl = level.level
   local agi = attrs.agility
@@ -117,7 +125,7 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
 
   engine.set_part(ev.target, "Derived", {
     max_hp = max_hp(tou, lvl),
-    accuracy = accuracy(lvl, agi, bonuses) + gear.accuracy,
+    accuracy = accuracy(lvl, agi, bonuses) + gear.accuracy + skill_accuracy,
     dodge = d,
     ac = ac_v,
     defense = defense(d, ac_v),
