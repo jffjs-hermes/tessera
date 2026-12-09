@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::abilities::PART_ABILITY_EFFECTIVE;
 use crate::combat::{PART_COMBAT, PART_WEAPON, Weapon};
 use crate::ecs::{EntityBroker, Part, PartError, PartRegistry, PartTypeId};
 use crate::effects::{Abilities, PART_ABILITIES, PART_DERIVED, PART_STATUS_EFFECTS, StatusEffects};
@@ -584,11 +585,12 @@ pub struct Snapshot {
     pub entities: Vec<SavedEntity>,
 }
 
-/// Parts the snapshot silently excludes rather than failing on. `Derived` is
-/// Rebuilt-class: it is genuinely cache, not state, so a present cache is
-/// skipped (an absent/stale `Derived` on disk would otherwise make every save
-/// of a stat-ful entity fail with `UnserializablePart`).
-pub const NON_PERSISTENT_PARTS: &[&str] = &[PART_DERIVED, PART_COMBAT];
+/// Parts the snapshot silently excludes rather than failing on. `Derived`,
+/// `Combat` and `AbilityEffective` are Rebuilt-class: they are caches, not
+/// state, so a present cache is skipped and rebuilt after a load (an absent or
+/// stale cache on disk would otherwise make every save of a stat-ful or
+/// ability-carrying entity fail with `UnserializablePart`).
+pub const NON_PERSISTENT_PARTS: &[&str] = &[PART_DERIVED, PART_COMBAT, PART_ABILITY_EFFECTIVE];
 
 /// Snapshot every live entity in `broker` into [`SavedEntity`]s via `hooks`,
 /// in deterministic entity-id order. Any part not whitelisted fails closed

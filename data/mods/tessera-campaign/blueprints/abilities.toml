@@ -8,8 +8,59 @@
 [Ability]
 parts.Ability = { name = "Ability", kind = "active", target = "adjacent" }
 
-# Shield Bash: the S0 proof ability. All behavior is **declarative data** —
-# no ability script (`parts.Effect.script = ""`):
+# ---------------------------------------------------------------------------
+# Blade
+# ---------------------------------------------------------------------------
+
+# Swordsmanship: the Blade rank-I passive. Its stat terms live in the rules
+# script (accuracy, read from the owner's Blade rank); the blueprint carries
+# the identity so the skill's grant table and the granted-ability list agree.
+[Ability_Swordsmanship]
+inherits = "Ability"
+parts.Ability = { name = "Swordsmanship", kind = "passive", target = "user", tags = ["blade", "passive"] }
+
+# Riposte: a reactive counterattack. When a melee attack against the owner
+# misses or is blocked, the owner strikes back with the longsword at neutral
+# multiplier. The cooldown commits when the counter resolves; the per-rank
+# step shortens it as Blade rises.
+[Ability_Riposte]
+inherits = "Ability"
+parts.Ability  = { name = "Riposte", kind = "reactive", target = "adjacent", tags = ["blade", "melee", "counter"] }
+parts.Charges  = { max = 0, recharge = 0, cooldown = 1000 }
+parts.Damage   = { lo = 4, hi = 8, dtype = "slash", stat = "might", mult = 100, acc_bonus = 0 }
+parts.Reactive = { on = ["missed", "blocked"], once_per_fight = false }
+parts.Scaling  = { per_rank = { recharge_pct = -7 } }
+
+# Point Thrust: a precise longsword thrust at +30% damage and +15 accuracy,
+# on a 3-charge pool.
+[Ability_PointThrust]
+inherits = "Ability"
+parts.Ability = { name = "Point Thrust", kind = "active", target = "adjacent", tags = ["blade", "melee", "pierce"] }
+parts.Charges = { max = 3, recharge = 1200 }
+parts.Damage  = { lo = 4, hi = 8, dtype = "slash", stat = "might", mult = 130, acc_bonus = 15 }
+parts.Scaling = { per_rank = { damage = 1 } }
+
+# Sweeping Cut: a longsword sweep over every enemy on the cells within radius
+# one of the aim cell (the user's own cell when no aim cell is supplied).
+[Ability_SweepingCut]
+inherits = "Ability"
+parts.Ability = { name = "Sweeping Cut", kind = "active", target = { area = { radius = 1 } }, tags = ["blade", "melee", "area"] }
+parts.Charges = { max = 3, recharge = 1200 }
+parts.Damage  = { lo = 4, hi = 8, dtype = "slash", stat = "might", mult = 100, acc_bonus = 0 }
+
+# ---------------------------------------------------------------------------
+# Shield Craft
+# ---------------------------------------------------------------------------
+
+# Shield Training: the Shield Craft rank-I passive. The block-chance skill slot
+# it names is calibrated to +0 on the reference build (the round shield's 15
+# plus +1 per Might above 10 already accounts for the designed 19).
+[Ability_ShieldTraining]
+inherits = "Ability"
+parts.Ability = { name = "Shield Training", kind = "passive", target = "user", tags = ["shield", "passive"] }
+
+# Shield Bash: the signature ability. All behavior is declarative data — no
+# ability script (`parts.Effect.script = ""`):
 #
 #   - `parts.Charges`   : the native resource pool (max 3, recharge 1200);
 #                         the spawn grant seam stamps the owner full.
@@ -17,6 +68,8 @@ parts.Ability = { name = "Ability", kind = "active", target = "adjacent" }
 #                         from the forked `combat` RNG stream natively.
 #   - `parts.Effect`    : applies `Status_Staggered`, pushes the target
 #                         1 tile away from the user.
+#
+# The per-rank step makes the pool recharge faster as Shield Craft rises.
 #
 # The headless assertion script reads the *expected* damage range and goblin
 # baseline HP from `Tuning_Combat` (the script-visible number source); keep
@@ -27,3 +80,31 @@ parts.Ability = { name = "Shield Bash", kind = "active", target = "adjacent", ta
 parts.Charges = { max = 3, recharge = 1200 }
 parts.Damage  = { lo = 3, hi = 6, dtype = "blunt", stat = "might", acc_bonus = 3 }
 parts.Effect  = { applies = ["Status_Staggered"], push = 1, script = "" }
+parts.Scaling = { per_rank = { recharge_pct = -5 } }
+
+# Raise Shield: a deliberate block stance. The `Status_Raised` instance doubles
+# the block roll and refuses the bearer's own movement for its 300 GT window.
+[Ability_RaiseShield]
+inherits = "Ability"
+parts.Ability = { name = "Raise Shield", kind = "active", target = "user", tags = ["shield", "defense"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 1500 }
+parts.Effect  = { applies = ["Status_Raised"], push = 0, script = "" }
+
+# Counterweight: a shield passive with a reactive edge. A blocked attacker
+# takes 2 blunt damage and is staggered. The empty resource declaration makes
+# the reactive free (a ready pool that never spends anything).
+[Ability_Counterweight]
+inherits = "Ability"
+parts.Ability  = { name = "Counterweight", kind = "reactive", target = "adjacent", tags = ["shield", "reactive", "counter"] }
+parts.Charges  = { max = 0, recharge = 0, cooldown = 0 }
+parts.Damage   = { lo = 2, hi = 2, dtype = "blunt", stat = "might", mult = 100, acc_bonus = 0 }
+parts.Effect   = { applies = ["Status_Staggered"], push = 0, script = "" }
+parts.Reactive = { on = ["blocked"], once_per_fight = false }
+
+# Unbreakable: once per encounter, an incoming attack is nullified before any
+# draw. The per-encounter counter lives on the native pool entry.
+[Ability_Unbreakable]
+inherits = "Ability"
+parts.Ability  = { name = "Unbreakable", kind = "reactive", target = "user", tags = ["shield", "reactive", "capstone"] }
+parts.Charges  = { max = 0, recharge = 0, cooldown = 0 }
+parts.Reactive = { on = ["attack_incoming"], once_per_fight = true }

@@ -25,8 +25,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use hecs::Entity;
 use tessera_core::ecs::{EntityBroker, PartTypeId};
 use tessera_core::events::{
-    EARLY, HandlerAction, HandlerId, Health, LATE, Move, NORMAL, PART_HEALTH, PART_POSITION, Point,
-    Position, RecomputeAbilities, RecomputeDerived, SimContext, TakeDamage, TileEntry,
+    EARLY, EventOutcome, HandlerAction, HandlerId, Health, LATE, Move, NORMAL, PART_HEALTH,
+    PART_POSITION, Point, Position, RecomputeAbilities, RecomputeDerived, SimContext, TakeDamage,
+    TileEntry, UseAbility,
 };
 use tessera_core::rng::SimRng;
 use tessera_core::save::SAVE_FORMAT_VERSION;
@@ -1414,6 +1415,29 @@ impl Sim {
             TileEntry::Bump(defender) => TurnAction::Attack(defender),
             _ => TurnAction::MoveTo(to),
         }
+    }
+
+    /// Dispatch one named ability use for the player outside the energy
+    /// scheduler: a fixed ability id, an explicit target and an optional aim
+    /// cell, with no turn charged. The native effect runtime resolves it
+    /// exactly as a scheduled use does, so a headless trace can walk a whole
+    /// kit deterministically. Returns whether the use resolved (a cancelled
+    /// use — empty pool, live cooldown, no legal target — returns `false`).
+    pub fn use_ability_now(
+        &mut self,
+        ability: &str,
+        target: Entity,
+        at: Option<Point>,
+    ) -> anyhow::Result<bool> {
+        let outcome = self.ctx.dispatch(UseAbility {
+            user: self.player,
+            ability: ability.to_string(),
+            target,
+            at,
+        })?;
+        self.drain_recompute_queue();
+        self.log.extend(drain_event_lines(&self.event_lines));
+        Ok(!matches!(outcome, EventOutcome::Cancelled { .. }))
     }
 
     /// Native seeded wander primitive: pick one of the actor's walkable-empty

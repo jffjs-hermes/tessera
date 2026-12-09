@@ -38,3 +38,11 @@ parts.Modifiers = { stun = 1 }
 inherits = "Status"
 parts.Status    = { name = "Blinded", duration = 300, stacking = "refresh", resist_stat = "will", tags = ["harmful"] }
 parts.Modifiers = { accuracy = -30 }
+
+# Raised: the shield stance. The native block roll doubles while an instance is
+# live (`block_double`), and the bearer cannot move under its own power
+# (`no_move`); both are tag-driven native seams, so the modifiers list stays
+# empty and no expression language is needed.
+[Status_Raised]
+inherits = "Status"
+parts.Status = { name = "Raised", duration = 300, stacking = "refresh", tags = ["buff", "block_double", "no_move"] }
