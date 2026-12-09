@@ -364,12 +364,21 @@ impl SimWorldAccess {
             .as_any()
             .downcast_ref::<tessera_core::effects::StatusEffects>()
         {
-            return Some(
-                st.skip_turn_map()
-                    .into_iter()
-                    .map(|(k, v)| (k, PartValue::Int(v)))
-                    .collect(),
-            );
+            let mut fields: BTreeMap<String, PartValue> = st
+                .skip_turn_map()
+                .into_iter()
+                .map(|(k, v)| (k, PartValue::Int(v)))
+                .collect();
+            // A mark carries its source in the instance `value` (the Challenge
+            // policy reads the challenger's id back as `<status id>.value`).
+            for status in st.statuses() {
+                for instance in st.instances(status) {
+                    if instance.value != 0 {
+                        fields.insert(format!("{status}.value"), PartValue::Int(instance.value));
+                    }
+                }
+            }
+            return Some(fields);
         }
         if let Some(a) = part
             .as_any()
@@ -862,6 +871,50 @@ impl WorldRead for SimWorldAccess {
 
     fn is_alive(&self, entity: u64) -> bool {
         self.try_entity(entity)
+    }
+
+    /// Authored cell tags: read from the live zone copy the bridge holds. The
+    /// same query native targeting uses (`Zone::cell_tag`), bounds-safe.
+    fn cell_tag(&self, x: i32, y: i32, tag: &str) -> bool {
+        self.shared
+            .read_zone()
+            .cell_tag(tessera_core::events::Point::new(x, y), tag)
+    }
+
+    /// Native resource-invariant readiness for one granted ability: lazy
+    /// accrual is folded in without mutating the pool, then the pool's own
+    /// `ready` rule answers (charge available, no live cooldown).
+    fn ability_ready(&self, entity: u64, ability: &str) -> bool {
+        let Some(e) = self.resolve(entity) else {
+            return false;
+        };
+        let now = match self.shared.scheduler() {
+            Some(sched) => match sched.lock() {
+                Ok(s) => s.ticks() as i64,
+                Err(_) => return false,
+            },
+            None => return false,
+        };
+        let broker = self.broker.read().unwrap_or_else(|p| p.into_inner());
+        let Some(pools) = broker.typed_part::<tessera_core::abilities::AbilityResources>(
+            e,
+            &PartTypeId::new(tessera_core::abilities::PART_ABILITY_RESOURCES),
+        ) else {
+            return false;
+        };
+        let Some(state) = pools.state(ability) else {
+            return false;
+        };
+        if now < state.cd_until {
+            return false;
+        }
+        if state.max <= 0 {
+            return true;
+        }
+        if state.charges >= state.max {
+            return true;
+        }
+        state.recharge > 0 && state.charges + (now - state.acc_epoch) / state.recharge > 0
     }
 
     /// Every placed entity, ascending: the dispatch snapshot's battlefield.

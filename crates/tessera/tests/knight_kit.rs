@@ -157,6 +157,7 @@ fn blade_and_shield_craft_rank_tables_are_complete() {
             ),
             (2, vec!["Ability_PointThrust".to_string()]),
             (3, vec!["Ability_SweepingCut".to_string()]),
+            (4, vec!["Ability_PerfectCounter".to_string()]),
         ]
     );
 
@@ -322,6 +323,10 @@ fn knight_build_owns_the_reference_ranks_and_kit() {
             "Ability_ShieldBash",
             "Ability_RaiseShield",
             "Ability_Counterweight",
+            "Ability_ArmorTraining",
+            "Ability_StandFast",
+            "Ability_Challenge",
+            "Ability_Charge",
         ]
     );
 }

@@ -40,8 +40,9 @@ use crate::abilities::{AbilityResources, ReactiveTrigger};
 use crate::blueprints::BlueprintLibrary;
 use crate::ecs::{EntityBroker, PartError, PartRegistry, PartTypeId};
 use crate::events::{
-    ApplyStatus, Attack, Blocked, DamageSource, Death, EARLY, HandlerAction, LATE, Missed, Move,
-    NORMAL, Point, SimContext, StatusApplied, StatusExpired, TakeDamage, TileEntry, UseAbility,
+    ApplyStatus, Attack, Blocked, DamageSource, Death, EARLY, EventOutcome, HandlerAction, LATE,
+    Missed, Move, NORMAL, Point, SimContext, StatusApplied, StatusExpired, TakeDamage, TileEntry,
+    UseAbility,
 };
 use crate::kinds::{Ability, AbilityTarget, ResistStat, Stacking, Status};
 use crate::stats::{Attributes, PART_ATTRIBUTES};
@@ -71,6 +72,10 @@ pub const PART_DAMAGE: &str = "Damage";
 pub const PART_EFFECT: &str = "Effect";
 /// `parts.Modifiers`: the additive/percent modifier list of a status.
 pub const PART_MODIFIERS: &str = "Modifiers";
+/// `parts.ChargeMove`: `{ range = 7, block_tags = ["chokepoint"] }` — the
+/// declarative movement half of a line-charging ability. Native owns the walk
+/// (straight Chebyshev ray, occupancy legality, the origin-cell veto).
+pub const PART_CHARGE_MOVE: &str = "ChargeMove";
 /// `parts.Derived`: the rebuild-only derived-stat cache (never computed by
 /// native code; invalidation clears it, rules scripts rewrite it).
 pub const PART_DERIVED: &str = "Derived";
@@ -183,6 +188,10 @@ pub struct Effect {
     pub push: i64,
     #[serde(default)]
     pub potency: i64,
+    /// Stamp the applying entity's id into each applied instance's `value`
+    /// (the Challenge mark carries its challenger; policies read it back).
+    #[serde(default)]
+    pub value_self: bool,
     #[serde(default)]
     pub script: String,
 }
@@ -196,6 +205,21 @@ pub struct Effect {
 pub struct Abilities {
     #[serde(default)]
     pub list: Vec<String>,
+}
+
+/// `parts.ChargeMove`: the declarative movement half of a line-charging
+/// ability (Charge). `range` is the maximum straight-line distance to the
+/// target; `block_tags` are cell tags that veto the whole use from the origin
+/// cell (a charge cannot start from a doorway). The walk itself is native: a
+/// straight Chebyshev ray stepped through the ordinary `Move` dispatch, so
+/// occupancy and terrain legality stay the engine's.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChargeMove {
+    #[serde(default)]
+    pub range: i64,
+    #[serde(default)]
+    pub block_tags: Vec<String>,
 }
 
 /// `parts.Derived`: the rebuild-only derived-stat cache. Native code never
@@ -756,6 +780,7 @@ impl StatusEffects {
 pub fn register_all(registry: &mut PartRegistry) -> Result<(), PartError> {
     crate::kinds::register::<Abilities>(registry, PART_ABILITIES)?;
     crate::kinds::register::<Charges>(registry, PART_CHARGES)?;
+    crate::kinds::register::<ChargeMove>(registry, PART_CHARGE_MOVE)?;
     crate::kinds::register::<Damage>(registry, PART_DAMAGE)?;
     crate::kinds::register::<Derived>(registry, PART_DERIVED)?;
     crate::kinds::register::<Effect>(registry, PART_EFFECT)?;
@@ -1329,6 +1354,26 @@ fn resolve_ability_now(
         vec![target]
     };
 
+    // Charge movement (`parts.ChargeMove`): a straight Chebyshev ray to the
+    // chosen target, stepped through the ordinary `Move` dispatch so terrain
+    // and occupancy legality stay native. The origin cell veto (a charge
+    // cannot start from a doorway) and every intermediate cell are checked
+    // before the resource is committed, so a vetoed charge costs nothing.
+    let charge = match bp.part(PART_CHARGE_MOVE) {
+        None => None,
+        Some(cfg) => match parse_part::<ChargeMove>(PART_CHARGE_MOVE, cfg) {
+            Ok(c) => Some(c),
+            Err(_) => return HandlerAction::Cancel,
+        },
+    };
+    let charge_steps = match &charge {
+        Some(charge) => match charge_ray_cells(ctx, user, target, charge) {
+            Some(cells) => cells,
+            None => return HandlerAction::Cancel,
+        },
+        None => Vec::new(),
+    };
+
     // Resource path: commit one use of this ability's pool at the current
     // game time (lazy accrual first, then the charge/cooldown spend). A
     // missing pool, an empty pool or a live cooldown cancels the event.
@@ -1348,6 +1393,27 @@ fn resolve_ability_now(
     };
     if !spent {
         return HandlerAction::Cancel;
+    }
+
+    // Walk the validated charge ray: one ordinary `Move` dispatch per cell, in
+    // order. A cancelled step (a live `no_move`, an unexpected occupant) ends
+    // the whole use; the cells were pre-validated so this is the fail-closed
+    // path, not the normal one.
+    for cell in charge_steps {
+        let Some(from) = ctx.position(user) else {
+            return HandlerAction::Cancel;
+        };
+        let cancelled = match ctx.dispatch(Move {
+            actor: user,
+            from: Point::new(from.x, from.y),
+            to: cell,
+        }) {
+            Ok(EventOutcome::Cancelled { .. }) | Err(_) => true,
+            Ok(_) => false,
+        };
+        if cancelled {
+            return HandlerAction::Cancel;
+        }
     }
 
     let effect = match bp.part(PART_EFFECT) {
@@ -1384,7 +1450,11 @@ fn resolve_ability_now(
                     target,
                     status: status.clone(),
                     potency: eff.potency,
-                    value: 0,
+                    value: if eff.value_self {
+                        i64::try_from(user.to_bits().get()).unwrap_or(i64::MAX)
+                    } else {
+                        0
+                    },
                 });
             }
             if eff.push > 0
@@ -1400,6 +1470,60 @@ fn resolve_ability_now(
         }
     }
     HandlerAction::Continue
+}
+
+/// The straight-ray walk a `parts.ChargeMove` ability makes: the cells to step
+/// through so the user ends adjacent to `target`, or `None` when the charge is
+/// illegal (no positions, a `no_move` user, a blocked origin cell, a
+/// non-straight or out-of-range target, or an unwalkable/occupied cell on the
+/// ray). The cells are pre-validated so resolution can cancel before spending.
+///
+/// This is data-driven native movement: the same `Move` dispatch the player and
+/// scripted policies use, never a script call in the hot path.
+fn charge_ray_cells(
+    ctx: &SimContext,
+    user: Entity,
+    target: Entity,
+    charge: &ChargeMove,
+) -> Option<Vec<Point>> {
+    if charge.range <= 0 || live_tag(ctx, user, "no_move") {
+        return None;
+    }
+    let up = ctx.position(user)?;
+    let tp = ctx.position(target)?;
+    let origin = Point::new(up.x, up.y);
+    if ctx
+        .map
+        .cell_tags(origin)
+        .iter()
+        .any(|tag| charge.block_tags.iter().any(|b| b == *tag))
+    {
+        return None;
+    }
+    let dx = tp.x - up.x;
+    let dy = tp.y - up.y;
+    let chebyshev = dx.abs().max(dy.abs()) as i64;
+    let straight = dx == 0 || dy == 0 || dx.abs() == dy.abs();
+    if chebyshev == 0 || chebyshev > charge.range || !straight {
+        return None;
+    }
+    let step_x = dx.signum();
+    let step_y = dy.signum();
+    let mut cells = Vec::new();
+    let mut cur = origin;
+    while cur.x != tp.x || cur.y != tp.y {
+        let next = Point::new(cur.x + step_x, cur.y + step_y);
+        // Stop before the target's own cell: the walk ends adjacent to it.
+        if next.x == tp.x && next.y == tp.y {
+            break;
+        }
+        if !ctx.map.is_walkable(next.x, next.y) || ctx.tile_entry(next, user) != TileEntry::Clear {
+            return None;
+        }
+        cells.push(next);
+        cur = next;
+    }
+    Some(cells)
 }
 
 /// The farthest cell reachable pushing `target` `distance` tiles away from
@@ -1469,6 +1593,13 @@ fn resolve_apply_status(
             .unwrap_or_default();
         (st, modifiers, resist_per_pt(&lib))
     };
+
+    // Control immunity: a target carrying a live `stagger_immune`-tagged
+    // instance (Stand Fast) refuses a status tagged `control` outright — the
+    // tag-driven native seam, no content branch.
+    if decl.tags.iter().any(|t| t == "control") && live_tag(ctx, ev.target, "stagger_immune") {
+        return HandlerAction::Cancel;
+    }
 
     // Application chance: only a potency-carrying source rolls. The roll draws
     // one d100 from the named `status` stream; a resisted application ends the
@@ -2457,6 +2588,7 @@ parts.Modifiers = { accuracy = -30 }
                 "Abilities",
                 "AbilityEffective",
                 "AbilityResources",
+                "ChargeMove",
                 "Charges",
                 "Damage",
                 "Derived",

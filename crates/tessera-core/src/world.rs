@@ -601,7 +601,7 @@ parts.Abilities = { list = ["Ability_Ghost"] }
         // parts), the three native stat
         // parts (Attributes/Level/Bonuses), the four gear parts and the two
         // combat parts (Combat/Weapon) that `World::new` registers.
-        assert_eq!(w.registry.len(), 31);
+        assert_eq!(w.registry.len(), 32);
         for (id, storage) in w.registry.iter_storage() {
             assert!(
                 matches!(storage, StorageClass::Component | StorageClass::Dynamic),
@@ -637,9 +637,9 @@ parts.Abilities = { list = ["Ability_Ghost"] }
         // Same name re-registered with a different storage class -> error.
         let err = w.register_part::<Stats>("Render").unwrap_err();
         assert!(matches!(err, PartError::DuplicatePartType(id) if id.as_str() == "Render"));
-        // The original entry is intact (6 kind + 13 effect + 3 stat + 4 gear
+        // The original entry is intact (6 kind + 14 effect + 3 stat + 4 gear
         // + 2 combat parts are always registered by `World::new`).
-        assert_eq!(w.registry.len(), 30);
+        assert_eq!(w.registry.len(), 31);
         assert_eq!(
             w.registry.storage(&PartTypeId::new("Render")),
             Some(StorageClass::Component)

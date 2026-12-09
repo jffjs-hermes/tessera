@@ -93,8 +93,10 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
     return totals
   end
 
-  local function speed_with_load(base, gear)
+  local function speed_with_load(base, gear, mult)
     local penalty = T.armor_speed_per_weight * gear.over
+    if penalty <= 0 then return base end
+    penalty = penalty * mult // 100
     if penalty <= 0 then return base end
     return base * (100 - penalty) // 100
   end
@@ -119,9 +121,23 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
   local lvl = level.level
   local agi = attrs.agility
   local tou = attrs.toughness
+  -- Bulwark passives. Armor Training (I) scales the armor-load penalty to 80%,
+  -- Heavy Plating (II) to 60% and adds +1 AC, Juggernaut (V) removes it. The
+  -- rank multipliers are the design table's integer forms.
+  local bulwark = skills.Skill_Bulwark or 0
+  local armor_mult = 100
+  if bulwark >= 5 then
+    armor_mult = 0
+  elseif bulwark >= 2 then
+    armor_mult = 60
+  elseif bulwark >= 1 then
+    armor_mult = 80
+  end
+  local armor_ac = 0
+  if bulwark >= 2 then armor_ac = 1 end
   local gear = gear_totals(engine.get_part(ev.target, "Equipment"), attrs.might)
   local d = dodge(lvl, agi, bonuses)
-  local ac_v = ac(bonuses) + gear.ac
+  local ac_v = ac(bonuses) + gear.ac + armor_ac
 
   engine.set_part(ev.target, "Derived", {
     max_hp = max_hp(tou, lvl),
@@ -129,7 +145,7 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
     dodge = d,
     ac = ac_v,
     defense = defense(d, ac_v),
-    speed = speed_with_load(speed_base(agi), gear),
+    speed = speed_with_load(speed_base(agi), gear, armor_mult),
   })
 
   -- The combat cache: block chance plus per-type resistance and threshold.
@@ -141,11 +157,24 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
   -- Block: the equipped shield's block base plus +1 per Might above 10 (the
   -- design table's `15 + (Might - 10)`); a negative total floors at 0.
   local block = (bonuses.block or 0) + gear.block + (attrs.might - 10)
+  -- Hold the Door (Bulwark IV): +10 block while standing on a `chokepoint`
+  -- cell (the native cell-tag query; the value is the design placeholder).
+  if bulwark >= 4 then
+    local pos = engine.position(ev.target)
+    if pos ~= nil and engine.cell_tag(pos.x, pos.y, "chokepoint") then
+      block = block + 10
+    end
+  end
   if block < 0 then block = 0 end
 
   local combat = { block = block }
   local res = bonuses.resist or {}
   local thr = bonuses.threshold or {}
+  -- Damage Threshold (Bulwark III): +2 flat reduction per physical type.
+  -- Tempered Steel (Bulwark IV): +25 fire/cold/lightning resistance when any
+  -- armor is worn (the explicit source the material-resist rule requires).
+  local ELEMENTAL = { fire = true, cold = true, lightning = true }
+  local tempered = bulwark >= 4 and gear.worn > 0
   -- Iterated in the native vocabulary's declaration order so the written
   -- field set is deterministic. Armor-sourced resistance is the material
   -- profile of the equipped pieces; the physical total is clamped to the
@@ -155,6 +184,7 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
                   "lightning", "poison", "holy", "shadow" }
   for _, t in ipairs(TYPES) do
     local r = (res[t] or 0) + (gear.resist[t] or 0)
+    if tempered and ELEMENTAL[t] then r = r + 25 end
     if r ~= 0 then
       if PHYSICAL[t] and r > T.armor_resist_cap then r = T.armor_resist_cap end
       if r < T.res_floor then r = T.res_floor end
@@ -162,7 +192,10 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
       combat["resist_" .. t] = r
     end
     local v = thr[t]
-    if v ~= nil then combat["threshold_" .. t] = v end
+    if bulwark >= 3 and PHYSICAL[t] then
+      v = (v or 0) + 2
+    end
+    if v ~= nil and v ~= 0 then combat["threshold_" .. t] = v end
   end
 
   engine.set_part(ev.target, "Combat", combat)

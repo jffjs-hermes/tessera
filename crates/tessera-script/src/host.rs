@@ -132,6 +132,15 @@ pub enum PendingAction {
         attacker: u64,
         defender: u64,
     },
+    /// A scripted named-ability request: `entity` uses `ability` (an id it
+    /// owns) on `target`. A turn action applied by the sim's turn loop as a
+    /// `UseAbilityIndex` (the index is resolved natively against the actor's
+    /// granted list).
+    Ability {
+        entity: u64,
+        ability: String,
+        target: u64,
+    },
     /// A scripted wander request: `entity` takes one seeded random step toward
     /// a walkable-empty neighbour. Applied by the sim's turn loop.
     Wander {
@@ -283,6 +292,21 @@ pub trait WorldRead: Send + Sync + 'static {
     fn player(&self) -> Option<u64>;
     /// Whether an entity is live (not despawned).
     fn is_alive(&self, entity: u64) -> bool;
+    /// Whether the cell at `(x, y)` carries the authored tag `tag` (the
+    /// cell-tag query, e.g. Charge's `chokepoint` veto). Out of bounds is
+    /// false. Default: no tags known.
+    fn cell_tag(&self, x: i32, y: i32, tag: &str) -> bool {
+        let _ = (x, y, tag);
+        false
+    }
+    /// Whether `entity`'s pool for `ability` is ready right now (charge
+    /// available and no live cooldown), computed natively from the pool and
+    /// the simulation clock. A read-only resource-invariant query: the policy
+    /// picks, native decides legality. Default: not ready.
+    fn ability_ready(&self, entity: u64, ability: &str) -> bool {
+        let _ = (entity, ability);
+        false
+    }
     /// Integer squared straight-line distance `dist2(a, b)`.
     fn distance(&self, a: u64, b: u64) -> Option<u32>;
     /// One deterministic native A* path from `a` to `b` (excluding `from`,
@@ -853,6 +877,28 @@ impl ScriptHost {
             lua.create_function(move |_, entity: i64| Ok(world_read.is_alive(entity as u64)))?,
         )?;
 
+        // `engine.cell_tag(x, y, tag)`: the authored per-cell tag query (the
+        // Charge chokepoint veto / Hold the Door read). Bounds-safe: an
+        // out-of-bounds or unknown tag reads false.
+        let world_read = shared.world_read.clone();
+        t.set(
+            "cell_tag",
+            lua.create_function(move |_, (x, y, tag): (i64, i64, String)| {
+                Ok(world_read.cell_tag(x as i32, y as i32, &tag))
+            })?,
+        )?;
+
+        // `engine.ability_ready(entity, ability)`: the native resource-invariant
+        // read (charge available, no live cooldown). The policy gate only —
+        // native still enforces the spend on resolution.
+        let world_read = shared.world_read.clone();
+        t.set(
+            "ability_ready",
+            lua.create_function(move |_, (entity, ability): (i64, String)| {
+                Ok(world_read.ability_ready(entity as u64, &ability))
+            })?,
+        )?;
+
         let world_read = shared.world_read.clone();
         t.set(
             "distance",
@@ -1098,6 +1144,19 @@ impl ScriptHost {
 
         let slot = shared.slot.clone();
         t.set(
+            "use_ability",
+            lua.create_function(move |_, (entity, ability, target): (i64, String, i64)| {
+                slot.pending_mut().push(PendingAction::Ability {
+                    entity: entity as u64,
+                    ability: ability.clone(),
+                    target: target as u64,
+                });
+                Ok(())
+            })?,
+        )?;
+
+        let slot = shared.slot.clone();
+        t.set(
             "wander",
             lua.create_function(move |_, entity: i64| {
                 slot.pending_mut().push(PendingAction::Wander {
@@ -1315,6 +1374,7 @@ impl ScriptHost {
                 // the host deliberately does not attempt to apply them.
                 PendingAction::Step { .. }
                 | PendingAction::Attack { .. }
+                | PendingAction::Ability { .. }
                 | PendingAction::Wander { .. } => {
                     continue;
                 }

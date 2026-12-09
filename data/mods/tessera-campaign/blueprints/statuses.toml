@@ -46,3 +46,31 @@ parts.Modifiers = { accuracy = -30 }
 [Status_Raised]
 inherits = "Status"
 parts.Status = { name = "Raised", duration = 300, stacking = "refresh", tags = ["buff", "block_double", "no_move"] }
+
+# Stand Fast: the planted-shield stance. +6 AC through the modifier pipeline;
+# `no_push` refuses displacement and `stagger_immune` cancels control statuses
+# (both native tag seams, no content branch).
+[Status_StandFast]
+inherits = "Status"
+parts.Status    = { name = "Stand Fast", duration = 500, stacking = "refresh", tags = ["buff", "no_push", "stagger_immune"] }
+parts.Modifiers = { ac = 6 }
+
+# Steadfast: the low-health fortitude window (+6 AC). The policy raises it
+# only below 30% HP; the long cooldown is the "once per rest" placeholder.
+[Status_Steadfast]
+inherits = "Status"
+parts.Status    = { name = "Steadfast", duration = 500, stacking = "refresh", tags = ["buff"] }
+parts.Modifiers = { ac = 6 }
+
+# Challenged: the Chivalry mark. A refresh window the goblin policy reads to
+# prefer the challenger; no stat term (the design's +2 is attack policy).
+[Status_Challenged]
+inherits = "Status"
+parts.Status = { name = "Challenged", duration = 800, stacking = "refresh", tags = ["mark"] }
+
+# Last Stand: the capstone. The native `hp_floor` control key clamps incoming
+# damage so HP never drops below 1 while the window is live.
+[Status_LastStand]
+inherits = "Status"
+parts.Status    = { name = "Last Stand", duration = 500, stacking = "refresh", tags = ["buff"] }
+parts.Modifiers = { hp_floor = 1 }

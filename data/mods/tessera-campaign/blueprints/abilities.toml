@@ -108,3 +108,130 @@ inherits = "Ability"
 parts.Ability  = { name = "Unbreakable", kind = "reactive", target = "user", tags = ["shield", "reactive", "capstone"] }
 parts.Charges  = { max = 0, recharge = 0, cooldown = 0 }
 parts.Reactive = { on = ["attack_incoming"], once_per_fight = true }
+
+# Perfect Counter: the Blade rank-IV upgrade of the counterattack. A forced
+# crit is the tuning table's 150% multiplier applied to the weapon strike, and
+# every landing hit staggers (the design's "riposte hits crit and stagger").
+# It is granted instead of Riposte on a rank-IV build: the reactive resolver
+# fires the first eligible reactive in declared order, so a build lists this
+# one first.
+[Ability_PerfectCounter]
+inherits = "Ability"
+parts.Ability  = { name = "Perfect Counter", kind = "reactive", target = "adjacent", tags = ["blade", "melee", "counter", "capstone"] }
+parts.Charges  = { max = 0, recharge = 0, cooldown = 800 }
+parts.Damage   = { lo = 4, hi = 8, dtype = "slash", stat = "might", mult = 150, acc_bonus = 0 }
+parts.Effect   = { applies = ["Status_Staggered"], push = 0, script = "" }
+parts.Reactive = { on = ["missed", "blocked"], once_per_fight = false }
+
+# ---------------------------------------------------------------------------
+# Bulwark
+# ---------------------------------------------------------------------------
+
+# Armor Training: the Bulwark rank-I passive. The armor-load speed penalty is
+# scaled to 80% in `rules/stats.luau`; the blueprint carries identity only.
+[Ability_ArmorTraining]
+inherits = "Ability"
+parts.Ability = { name = "Armor Training", kind = "passive", target = "user", tags = ["armor", "passive"] }
+
+# Stand Fast: plant the shield. The stance adds 6 AC over its 500 GT window
+# and its tags drive two native seams: incoming pushes are refused (`no_push`)
+# and control statuses cancel (`stagger_immune`).
+[Ability_StandFast]
+inherits = "Ability"
+parts.Ability = { name = "Stand Fast", kind = "active", target = "user", tags = ["shield", "defense"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 2000 }
+parts.Effect  = { applies = ["Status_StandFast"], push = 0, script = "" }
+
+# Heavy Plating: the Bulwark rank-II passive (armor penalty 60%, +1 AC).
+[Ability_HeavyPlating]
+inherits = "Ability"
+parts.Ability = { name = "Heavy Plating", kind = "passive", target = "user", tags = ["armor", "passive"] }
+
+# Damage Threshold: the Bulwark rank-III passive (+2 flat reduction per
+# physical type, written into `Combat.threshold_*` by the rules script).
+[Ability_DamageThreshold]
+inherits = "Ability"
+parts.Ability = { name = "Damage Threshold", kind = "passive", target = "user", tags = ["armor", "passive"] }
+
+# Hold the Door: the Bulwark rank-IV passive. Standing on a cell tagged
+# `chokepoint` adds +10 block (the rules script reads the native cell-tag
+# query; the value is a placeholder per the design table).
+[Ability_HoldTheDoor]
+inherits = "Ability"
+parts.Ability = { name = "Hold the Door", kind = "passive", target = "user", tags = ["shield", "passive"] }
+
+# Tempered Steel: the Bulwark rank-IV passive (+25 fire/cold/lightning resist
+# while armor is worn).
+[Ability_TemperedSteel]
+inherits = "Ability"
+parts.Ability = { name = "Tempered Steel", kind = "passive", target = "user", tags = ["armor", "passive"] }
+
+# Juggernaut: the Bulwark rank-V capstone (armor penalty removed entirely).
+[Ability_Juggernaut]
+inherits = "Ability"
+parts.Ability = { name = "Juggernaut", kind = "passive", target = "user", tags = ["armor", "passive", "capstone"] }
+
+# ---------------------------------------------------------------------------
+# Chivalry
+# ---------------------------------------------------------------------------
+
+# Challenge: mark one enemy. The mark is a refresh status; the design's +2
+# flat damage against the marked target belongs to the attack policy, not to
+# the declarative hit (native owns no per-target damage table).
+[Ability_Challenge]
+inherits = "Ability"
+parts.Ability = { name = "Challenge", kind = "active", target = "adjacent", tags = ["chivalry", "mark"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 1200 }
+parts.Effect  = { applies = ["Status_Challenged"], push = 0, potency = 0, value_self = true, script = "" }
+
+# Charge: a straight-line bull rush. `parts.ChargeMove` is the declarative
+# movement half: native walks the straight ray to the target through the
+# ordinary `Move` dispatch (stopping at the first blocker) and vetoes the
+# whole use from a `chokepoint` cell. The strike lands at 150% with +5
+# accuracy and staggers. Its cooldown shortens 10% per Chivalry rank above the
+# granting rank (Rallying Presence IV: 1500 -> 1200).
+[Ability_Charge]
+inherits = "Ability"
+parts.Ability    = { name = "Charge", kind = "active", target = "adjacent", tags = ["chivalry", "melee", "charge"] }
+parts.Charges    = { max = 0, recharge = 0, cooldown = 1500 }
+parts.Damage     = { lo = 4, hi = 8, dtype = "slash", stat = "might", mult = 150, acc_bonus = 5 }
+parts.Effect     = { applies = ["Status_Staggered"], push = 0, script = "" }
+parts.ChargeMove = { range = 7, block_tags = ["chokepoint"] }
+parts.Scaling    = { per_rank = { recharge_pct = -10 } }
+
+# Steadfast: the Chivalry rank-III fortitude stance. A long-cooldown +6 AC
+# window; the policy only raises it below 30% HP (the design's "once per
+# rest, low HP" placeholder). Fear/stun resistance populates the reserved
+# `resist_bonus` term when that content exists.
+[Ability_Steadfast]
+inherits = "Ability"
+parts.Ability = { name = "Steadfast", kind = "active", target = "user", tags = ["chivalry", "defense"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 6000 }
+parts.Effect  = { applies = ["Status_Steadfast"], push = 0, script = "" }
+
+# Rallying Presence: the Chivalry rank-IV passive (the Charge cooldown step
+# above; the "Challenge all in view" extension is target policy).
+[Ability_RallyingPresence]
+inherits = "Ability"
+parts.Ability = { name = "Rallying Presence", kind = "passive", target = "user", tags = ["chivalry", "passive"] }
+
+# Last Stand: the Chivalry rank-V capstone. The `hp_floor = 1` control key on
+# the applied status clamps incoming damage: HP never drops below 1 while the
+# 500 GT window is live.
+[Ability_LastStand]
+inherits = "Ability"
+parts.Ability = { name = "Last Stand", kind = "active", target = "user", tags = ["chivalry", "defense", "capstone"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 6000 }
+parts.Effect  = { applies = ["Status_LastStand"], push = 0, script = "" }
+
+# ---------------------------------------------------------------------------
+# Creatures and enemies
+# ---------------------------------------------------------------------------
+
+# Dirty Trick: the goblin raider's blind. A 70-potency application against
+# Will over a 300 GT window; the 60% use gate is policy.
+[Ability_DirtyTrick]
+inherits = "Ability"
+parts.Ability = { name = "Dirty Trick", kind = "active", target = "adjacent", tags = ["goblin", "dirty"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 1200 }
+parts.Effect  = { applies = ["Status_Blinded"], push = 0, potency = 70, script = "" }
