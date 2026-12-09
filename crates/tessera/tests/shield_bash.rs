@@ -492,6 +492,8 @@ fn hot_reload_only_new_applications_use_the_edited_status_duration() {
     ctx.dispatch(ApplyStatus {
         target: a,
         status: "Status_Staggered".into(),
+        potency: 0,
+        value: 0,
     })
     .expect("apply v1");
     assert_eq!(stagger_duration_ctx(&ctx, a), 100, "v1 application");
@@ -506,6 +508,8 @@ fn hot_reload_only_new_applications_use_the_edited_status_duration() {
     ctx.dispatch(ApplyStatus {
         target: b,
         status: "Status_Staggered".into(),
+        potency: 0,
+        value: 0,
     })
     .expect("apply v2");
     assert_eq!(
@@ -527,6 +531,8 @@ fn hot_reload_only_new_applications_use_the_edited_status_duration() {
     ctx.dispatch(ApplyStatus {
         target: a,
         status: "Status_Staggered".into(),
+        potency: 0,
+        value: 0,
     })
     .expect("refresh with v2");
     assert_eq!(

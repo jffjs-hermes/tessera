@@ -139,6 +139,8 @@ impl Fixture {
             .dispatch(ApplyStatus {
                 target: self.actor,
                 status: "Status_Staggered".into(),
+                potency: 0,
+                value: 0,
             })
             .expect("apply stagger");
     }
@@ -327,7 +329,12 @@ fn stagger_interrupts_the_telegraph_and_consumes_the_turn() {
     let mut f = Fixture::new("Ability_TestSlam");
     let log = trace(&mut f.ctx);
     let mut sched = Scheduler::new();
-    sched.add_actor(f.actor, ActorEnergy::at_threshold(100));
+    // A 100 GT stagger window applied on the winder's start turn covers the
+    // *next* turn only when that turn is strictly inside the window. At speed
+    // 150 the next turn lands ~67 GT later, so the stagger is live; at speed
+    // 100 the next turn lands exactly on the window boundary and the status
+    // expires before the seam reads it (pinned in the status tests).
+    sched.add_actor(f.actor, ActorEnergy::at_threshold(150));
     sched.advance_until_ready().unwrap();
     sched
         .take_turn(

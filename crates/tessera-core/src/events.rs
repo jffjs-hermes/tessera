@@ -233,6 +233,11 @@ pub struct SimContext {
     /// its own observer lines, matching the declared ordering.
     /// Entities are flushed in queue order (deterministic).
     pending_recompute: Vec<Entity>,
+    /// Deferred follow-up status applications (a stack-threshold status such
+    /// as Frozen applied by the status currently resolving). Applying it
+    /// inline would be a re-entrant dispatch on the same entity, so it queues
+    /// here and flushes at depth 0 in queue order.
+    pending_status: Vec<(Entity, String, i64)>,
     /// The scheduler-published tick of the turn currently resolving (see
     /// [`crate::windup`]).
     pub(crate) clock: u64,
@@ -258,6 +263,7 @@ impl SimContext {
             streams: BTreeMap::new(),
             bus: EventBus::default(),
             pending_recompute: Vec::new(),
+            pending_status: Vec::new(),
             clock: 0,
             pending_windups: BTreeMap::new(),
         }
@@ -294,6 +300,13 @@ impl SimContext {
     /// dispatch; see [`Self::pending_recompute`]).
     pub fn defer_recompute(&mut self, entity: Entity) {
         self.pending_recompute.push(entity);
+    }
+
+    /// Queue a follow-up status application (a stack-threshold status) to run
+    /// once the current dispatch stack unwinds — applying it inline would be a
+    /// re-entrant `ApplyStatus` on the same entity.
+    pub fn defer_apply_status(&mut self, target: Entity, status: String, potency: i64) {
+        self.pending_status.push((target, status, potency));
     }
 
     /// Write (upsert) an entity's `Position` part.
@@ -456,11 +469,23 @@ impl SimContext {
         self.bus.depth -= 1;
         self.bus.in_flight.remove(&(name, entity));
 
-        // Flush deferred recomputes once the dispatch stack fully unwinds:
-        // status dirtying queues them (instead of a nested dispatch) so the
+        // Flush deferred work once the dispatch stack fully unwinds:
+        // stack-threshold status applications first, then recomputes (status
+        // dirtying queues them instead of a nested dispatch), so the
         // recompute — and its headless log line — lands after the dirtying
         // event's own observers.
-        if self.bus.depth == 0 {
+        while self.bus.depth == 0
+            && (!self.pending_status.is_empty() || !self.pending_recompute.is_empty())
+        {
+            let pending_status = std::mem::take(&mut self.pending_status);
+            for (target, status, potency) in pending_status {
+                let _ = self.dispatch(ApplyStatus {
+                    target,
+                    status,
+                    potency,
+                    value: 0,
+                });
+            }
             let deferred = std::mem::take(&mut self.pending_recompute);
             for entity in deferred {
                 let _ = self.dispatch(RecomputeDerived { entity });
@@ -712,10 +737,19 @@ impl Event for UseAbility {
 /// A request to apply the named status (a blueprint id) to `target`. Native
 /// resolution snapshots the status definition into the target's status store
 /// and fires [`StatusApplied`]; unknown status ids cancel the event.
+///
+/// `potency > 0` asks for an application-chance roll on the named `status`
+/// RNG stream (`potency 0` = a direct, unrolled application). `value` is the
+/// instance's pool-style payload (an absorb amount, a mark's entity id; `0` =
+/// none).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplyStatus {
     pub target: Entity,
     pub status: String,
+    /// The application-chance potency (`0` = no roll).
+    pub potency: i64,
+    /// The instance payload value (`0` = none).
+    pub value: i64,
 }
 
 impl Event for ApplyStatus {
@@ -726,12 +760,15 @@ impl Event for ApplyStatus {
     }
 }
 
-/// Fired when `status` is successfully applied to `target` (the named
-/// application seam; payload enrichment is later work).
+/// Fired when `status` is successfully applied to `target`, carrying the
+/// resulting stack count (the instance's stack counter after this
+/// application; `1` for a non-counting status).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusApplied {
     pub target: Entity,
     pub status: String,
+    /// Stacks on the applied instance after this application (>= 1).
+    pub stacks: i64,
 }
 
 impl Event for StatusApplied {
