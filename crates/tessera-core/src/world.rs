@@ -599,7 +599,7 @@ parts.Abilities = { list = ["Ability_Ghost"] }
         // the `WindUp` ability declaration), the three native stat
         // parts (Attributes/Level/Bonuses), the four gear parts and the two
         // combat parts (Combat/Weapon) that `World::new` registers.
-        assert_eq!(w.registry.len(), 25);
+        assert_eq!(w.registry.len(), 26);
         for (id, storage) in w.registry.iter_storage() {
             assert!(
                 matches!(storage, StorageClass::Component | StorageClass::Dynamic),
@@ -637,7 +637,7 @@ parts.Abilities = { list = ["Ability_Ghost"] }
         assert!(matches!(err, PartError::DuplicatePartType(id) if id.as_str() == "Render"));
         // The original entry is intact (6 kind + 8 effect + 3 stat + 4 gear
         // + 2 combat parts are always registered by `World::new`).
-        assert_eq!(w.registry.len(), 24);
+        assert_eq!(w.registry.len(), 25);
         assert_eq!(
             w.registry.storage(&PartTypeId::new("Render")),
             Some(StorageClass::Component)

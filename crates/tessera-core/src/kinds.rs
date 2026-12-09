@@ -44,6 +44,16 @@ pub struct Ability {
     pub tags: Vec<String>,
 }
 
+impl Ability {
+    /// Fail-closed ability validation: the targeting mode must declare a sane
+    /// reach. Called by the resolver before any target query runs.
+    pub fn validate(&self) -> Result<(), String> {
+        self.target
+            .validate()
+            .map_err(|e| format!("ability '{}': {e}", self.name))
+    }
+}
+
 /// How an ability is used. `active` spends an action/charges; `passive`/
 /// `reactive` never do (Slice Readiness: the flag is kept, active is the
 /// slice path).
@@ -55,16 +65,78 @@ pub enum AbilityKind {
     Reactive,
 }
 
-/// What an ability can be pointed at. The vocabulary here is the minimum
-/// that makes the Shield Bash proof work; later increments add line/area
-/// targeting with a schema change.
+/// What an ability can be pointed at. `user` and `adjacent` are bare strings
+/// (`target = "adjacent"`); the ranged modes are single-key tables
+/// (`target = { line = { range = 7 } }`). The enum is closed and
+/// `deny_unknown_fields`, so an unknown mode name, an unknown mode field or a
+/// missing `range`/`radius` is a load error — never silently ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum AbilityTarget {
     /// No targeting — applies to the actor using the ability.
     User,
     /// The user or any actor on the 8 tiles around the user.
     Adjacent,
+    /// The Chebyshev-straight ray from the user's cell toward the aim cell,
+    /// truncated by `range` cells and the first wall/occupant.
+    Line {
+        /// How many cells the ray may traverse (`>= 1`).
+        range: u32,
+    },
+    /// Every live entity within Chebyshev `radius` of the aim cell.
+    Area {
+        /// The footprint radius (`>= 1`).
+        radius: u32,
+    },
+}
+
+/// Upper bound the native targeting query enforces on a line range or area
+/// radius; content above it is rejected as a content error.
+pub const MAX_TARGET_REACH: u32 = 64;
+
+impl AbilityTarget {
+    /// The stable mode name used in diagnostics (`"adjacent"`, `"line"`, …).
+    pub fn mode_name(self) -> &'static str {
+        match self {
+            AbilityTarget::User => "user",
+            AbilityTarget::Adjacent => "adjacent",
+            AbilityTarget::Line { .. } => "line",
+            AbilityTarget::Area { .. } => "area",
+        }
+    }
+
+    /// Whether the mode needs an aim cell to enumerate its legal set.
+    pub fn needs_aim(self) -> bool {
+        matches!(self, AbilityTarget::Line { .. })
+    }
+
+    /// Fail-closed validation: a zero or oversized reach is a content error.
+    pub fn validate(self) -> Result<(), String> {
+        match self {
+            AbilityTarget::Line { range } => {
+                if range == 0 {
+                    return Err("ability target 'line' declares range 0 (must be >= 1)".into());
+                }
+                if range > MAX_TARGET_REACH {
+                    return Err(format!(
+                        "ability target 'line' declares range {range} above the {MAX_TARGET_REACH} cap"
+                    ));
+                }
+            }
+            AbilityTarget::Area { radius } => {
+                if radius == 0 {
+                    return Err("ability target 'area' declares radius 0 (must be >= 1)".into());
+                }
+                if radius > MAX_TARGET_REACH {
+                    return Err(format!(
+                        "ability target 'area' declares radius {radius} above the {MAX_TARGET_REACH} cap"
+                    ));
+                }
+            }
+            AbilityTarget::User | AbilityTarget::Adjacent => {}
+        }
+        Ok(())
+    }
 }
 
 /// `parts.Skill`: identity of a skill plus its rank progression data.
@@ -553,5 +625,52 @@ mod tests {
             Err(e) => e.to_string(),
         };
         assert!(err.contains("name"), "{err}");
+    }
+
+    #[test]
+    fn targeting_modes_deserialize_and_fail_closed() {
+        // The two bare modes keep their string form.
+        let a: Ability =
+            parse(r#"{ name = "Bash", kind = "active", target = "adjacent" }"#).unwrap();
+        assert_eq!(a.target, AbilityTarget::Adjacent);
+        let u: Ability =
+            parse(r#"{ name = "Stance", kind = "passive", target = "user" }"#).unwrap();
+        assert_eq!(u.target, AbilityTarget::User);
+
+        // The ranged modes are single-key tables.
+        let l: Ability =
+            parse(r#"{ name = "Charge", kind = "active", target = { line = { range = 7 } } }"#)
+                .unwrap();
+        assert_eq!(l.target, AbilityTarget::Line { range: 7 });
+        assert_eq!(l.target.mode_name(), "line");
+        assert!(l.target.needs_aim());
+        let ar: Ability =
+            parse(r#"{ name = "Sweep", kind = "active", target = { area = { radius = 1 } } }"#)
+                .unwrap();
+        assert_eq!(ar.target, AbilityTarget::Area { radius: 1 });
+        assert!(!ar.target.needs_aim());
+
+        // Unknown mode name, unknown mode field and a missing reach all fail
+        // closed at deserialization time.
+        for bad in [
+            r#"{ name = "Cone", kind = "active", target = "cone" }"#,
+            r#"{ name = "Charge", kind = "active", target = { line = { reach = 7 } } }"#,
+            r#"{ name = "Charge", kind = "active", target = { line = {} } }"#,
+            r#"{ name = "Sweep", kind = "active", target = { area = { radius = 1, extra = 2 } } }"#,
+            r#"{ name = "Charge", kind = "active", target = { range = 7 } }"#,
+        ] {
+            assert!(parse::<Ability>(bad).is_err(), "{bad} must be rejected");
+        }
+        // A zero or oversized reach deserializes but fails validation.
+        let zero: Ability =
+            parse(r#"{ name = "Charge", kind = "active", target = { line = { range = 0 } } }"#)
+                .unwrap();
+        assert!(zero.validate().is_err());
+        let huge: Ability = parse(&format!(
+            r#"{{ name = "Charge", kind = "active", target = {{ line = {{ range = {} }} }} }}"#,
+            MAX_TARGET_REACH + 1
+        ))
+        .unwrap();
+        assert!(huge.validate().is_err());
     }
 }
