@@ -265,8 +265,12 @@ fn save_load_round_trip_preserves_stat_parts_and_rebuilds_derived() {
         .expect("Abilities restored");
     assert_eq!(ab.list, vec!["Ability_ShieldBash"]);
     let pool = b
-        .typed_part::<tessera_core::effects::Charges>(p2, &PartTypeId::new("Charges"))
-        .expect("Charges pool restored");
+        .typed_part::<tessera_core::abilities::AbilityResources>(
+            p2,
+            &PartTypeId::new(tessera_core::abilities::PART_ABILITY_RESOURCES),
+        )
+        .and_then(|p| p.state("Ability_ShieldBash").cloned())
+        .expect("resource pool restored");
     assert_eq!(pool.charges, 3, "no bash was spent pre-save; pool at full");
     drop(b);
 }

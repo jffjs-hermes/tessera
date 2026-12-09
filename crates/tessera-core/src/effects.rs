@@ -36,11 +36,12 @@ use hecs::Entity;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::abilities::{AbilityResources, ReactiveTrigger};
 use crate::blueprints::BlueprintLibrary;
 use crate::ecs::{EntityBroker, PartError, PartRegistry, PartTypeId};
 use crate::events::{
-    ApplyStatus, DamageSource, Death, HandlerAction, LATE, Move, NORMAL, Point, SimContext,
-    StatusApplied, StatusExpired, TakeDamage, TileEntry, UseAbility,
+    ApplyStatus, Attack, Blocked, DamageSource, Death, EARLY, HandlerAction, LATE, Missed, Move,
+    NORMAL, Point, SimContext, StatusApplied, StatusExpired, TakeDamage, TileEntry, UseAbility,
 };
 use crate::kinds::{Ability, AbilityTarget, ResistStat, Stacking, Status};
 use crate::stats::{Attributes, PART_ATTRIBUTES};
@@ -106,39 +107,39 @@ const TOUGHNESS_SHORTEN_PER_PT: i64 = 2;
 // Declarative effect parts
 // ---------------------------------------------------------------------------
 
-/// `parts.Charges`: an ability's charge pool. Blueprints author
-/// `{ max = 3, recharge = 1200 }` (game-time units per charge); the native
-/// grant seam stamps the entity instance with `charges = max`, and the
-/// `UseAbility` resource path decrements it on use. Charge *recharge* accrual
-/// (the timer) is later work — this owns the declaration and the decrement.
+/// `parts.Charges`: an ability's resource declaration. Blueprints author
+/// `{ max = 3, recharge = 1200 }` (game-time units per charge) for a charge
+/// pool or `{ max = 0, recharge = 0, cooldown = 1500 }` for a flat cooldown.
+/// The two limits are exclusive in data: declaring `max > 0` and
+/// `cooldown > 0` together is a load error. The native grant seam stamps the
+/// entity's [`crate::abilities::AbilityResources`] pool from this declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Charges {
     pub max: i64,
     pub recharge: i64,
-    /// Current charges; omitted in authored blueprints (defaults to 0 there —
-    /// the blueprint is a declaration, and the grant seam stamps the entity
-    /// instance full).
+    /// Flat cooldown in game time; `0` = none. Exclusive with a charge pool.
     #[serde(default)]
-    pub charges: i64,
+    pub cooldown: i64,
 }
 
 impl Charges {
-    /// A full runtime pool stamped from a blueprint declaration.
-    pub fn at_full(max: i64, recharge: i64) -> Self {
-        Self {
-            max,
-            recharge,
-            charges: max,
+    /// Fail-closed declaration validation: a charge pool and a flat cooldown
+    /// cannot both be declared, and negative numbers are content errors.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max < 0 || self.recharge < 0 || self.cooldown < 0 {
+            return Err(format!(
+                "charge declaration has a negative value (max {}, recharge {}, cooldown {})",
+                self.max, self.recharge, self.cooldown
+            ));
         }
-    }
-
-    pub fn spend(&mut self) -> bool {
-        if self.charges <= 0 {
-            return false;
+        if self.max > 0 && self.cooldown > 0 {
+            return Err(format!(
+                "charge declaration declares both a pool (max {}) and a cooldown ({}); the limits are exclusive",
+                self.max, self.cooldown
+            ));
         }
-        self.charges -= 1;
-        true
+        Ok(())
     }
 }
 
@@ -157,6 +158,15 @@ pub struct Damage {
     pub stat: String,
     #[serde(default)]
     pub acc_bonus: i64,
+    /// Damage multiplier in percent (`100` = neutral). Applied after the flat
+    /// terms and before any crit step.
+    #[serde(default = "neutral_mult")]
+    pub mult: i64,
+}
+
+/// The neutral damage multiplier for a `parts.Damage` that omits `mult`.
+pub fn neutral_mult() -> i64 {
+    100
 }
 
 /// `parts.Effect`: declarative consequences — status ids to apply (in
@@ -740,6 +750,20 @@ pub fn register_all(registry: &mut PartRegistry) -> Result<(), PartError> {
     crate::kinds::register::<Effect>(registry, PART_EFFECT)?;
     crate::kinds::register::<Modifiers>(registry, PART_MODIFIERS)?;
     crate::kinds::register::<StatusEffects>(registry, PART_STATUS_EFFECTS)?;
+    crate::kinds::register::<crate::abilities::Skills>(registry, crate::abilities::PART_SKILLS)?;
+    crate::kinds::register::<crate::abilities::Scaling>(registry, crate::abilities::PART_SCALING)?;
+    crate::kinds::register::<crate::abilities::Reactive>(
+        registry,
+        crate::abilities::PART_REACTIVE,
+    )?;
+    crate::kinds::register::<crate::abilities::AbilityResources>(
+        registry,
+        crate::abilities::PART_ABILITY_RESOURCES,
+    )?;
+    crate::kinds::register::<crate::abilities::AbilityEffective>(
+        registry,
+        crate::abilities::PART_ABILITY_EFFECTIVE,
+    )?;
     // The telegraphed-ability declaration: a dynamic part so a blueprint may
     // carry `parts.WindUp` (the resolver reads it; nothing is stamped on the
     // entity).
@@ -775,7 +799,9 @@ where
 pub enum GrantError {
     #[error("no blueprint '{0}'")]
     UnknownAbility(String),
-    #[error("stamping '{ability}' charges onto the entity failed: {source}")]
+    #[error("malformed declaration on ability '{ability}': {msg}")]
+    Declaration { ability: String, msg: String },
+    #[error("stamping '{ability}' resources onto the entity failed: {source}")]
     Stamp {
         ability: String,
         #[source]
@@ -783,39 +809,56 @@ pub enum GrantError {
     },
 }
 
-/// Stamp the charge pool declared in ability blueprint `ability` onto
-/// `entity`, starting full (`charges = max`). Returns without touching the
-/// part map when the ability declared no `parts.Charges` (a free ability).
-/// This is the native resource-stamping seam the spawn path calls after
-/// giving an entity its `parts.Abilities`.
+/// Stamp the resource pool declared in ability blueprint `ability` onto
+/// `entity`, starting full, inside the entity's
+/// [`AbilityResources`](crate::abilities::AbilityResources) map (one entry per
+/// granted ability). A missing or malformed declaration fails the grant, as
+/// does a declaration that mixes a charge pool with a flat cooldown.
+///
+/// `granted_rank` anchors per-rank scaling: the highest rank of any of the
+/// entity's skills whose grant table lists the ability (rank 1 when the entity
+/// has no `parts.Skills`). The runtime grants at the rank the entity owns, so a
+/// freshly spawned actor's effective values are exactly the authored numbers.
 pub fn grant_ability_resources(
     broker: &mut EntityBroker,
     library: &BlueprintLibrary,
     entity: Entity,
     ability: &str,
 ) -> Result<(), GrantError> {
+    use crate::abilities::{
+        AbilityResources, PART_ABILITY_RESOURCES, ResourceState, Skills, granted_rank, skills_of,
+    };
+
     let Some(bp) = library.get(ability) else {
         return Err(GrantError::UnknownAbility(ability.to_string()));
     };
+    // A granted ability with no resource declaration is free: no pool entry.
     let Some(cfg) = bp.part(PART_CHARGES) else {
         return Ok(());
     };
     let declared: Charges =
         cfg.clone()
             .try_into()
-            .map_err(|e: toml::de::Error| GrantError::Stamp {
+            .map_err(|e: toml::de::Error| GrantError::Declaration {
                 ability: ability.to_string(),
-                source: PartError::BuildFailed {
-                    name: PART_CHARGES.to_string(),
-                    msg: e.to_string(),
-                },
+                msg: e.to_string(),
             })?;
+    declared.validate().map_err(|msg| GrantError::Declaration {
+        ability: ability.to_string(),
+        msg,
+    })?;
+
+    let skills: Option<Skills> = skills_of(broker, entity);
+    let rank = granted_rank(library, skills.as_ref(), ability);
+    let stamp = ResourceState::at_grant(declared.max, declared.recharge, rank);
+
+    let mut pools = broker
+        .typed_part::<AbilityResources>(entity, &PartTypeId::new(PART_ABILITY_RESOURCES))
+        .cloned()
+        .unwrap_or_default();
+    pools.entries.insert(ability.to_string(), stamp);
     broker
-        .insert_part(
-            entity,
-            PART_CHARGES,
-            Box::new(Charges::at_full(declared.max, declared.recharge)),
-        )
+        .insert_part(entity, PART_ABILITY_RESOURCES, Box::new(pools))
         .map_err(|source| GrantError::Stamp {
             ability: ability.to_string(),
             source,
@@ -875,8 +918,38 @@ pub fn install_native_effects(ctx: &mut SimContext, library: Arc<RwLock<Blueprin
             });
         }
     });
+    let apply_lib = library.clone();
     ctx.register::<ApplyStatus>(NORMAL, move |ctx, ev| {
-        resolve_apply_status(ctx, ev, &library)
+        resolve_apply_status(ctx, ev, &apply_lib)
+    });
+    // Reactive abilities: a late observer on the owner's missed/blocked attack
+    // resolves the first eligible reactive resource in declared ability order
+    // (one resolution per trigger event, no nesting — the resolution never
+    // dispatches `Attack`). An incoming attack is an early mutator so the
+    // reactive may cancel it before any draw.
+    let missed_lib = library.clone();
+    ctx.register_observer::<Missed>(LATE, move |ctx, ev| {
+        resolve_reactive(
+            ctx,
+            ev.defender,
+            ev.attacker,
+            ReactiveTrigger::Missed,
+            &missed_lib,
+        );
+    });
+    let blocked_lib = library.clone();
+    ctx.register_observer::<Blocked>(LATE, move |ctx, ev| {
+        resolve_reactive(
+            ctx,
+            ev.defender,
+            ev.attacker,
+            ReactiveTrigger::Blocked,
+            &blocked_lib,
+        );
+    });
+    let incoming_lib = library.clone();
+    ctx.register::<Attack>(EARLY, move |ctx, ev| {
+        consume_incoming_reactive(ctx, ev.defender, ev.attacker, &incoming_lib)
     });
     // A successful status application/expiry dirties the target's derived
     // stats: clear the cache immediately and
@@ -940,6 +1013,13 @@ fn resolve_use_ability(
         (windup, target_mode)
     };
 
+    // The resource gate runs before the telegraph starts: a use with no ready
+    // pool (or a live cooldown) cancels without starting a wind-up that could
+    // never complete. Cooldown readiness uses the lazy-accrued pool state.
+    if !ability_ready(ctx, ev.user, &ev.ability) {
+        return HandlerAction::Cancel;
+    }
+
     // The ranged modes are legal-only: the target the policy chose must be in
     // the native legal set for the chosen aim cell.
     if matches!(
@@ -981,6 +1061,209 @@ fn resolve_use_ability(
     resolve_ability_now(ctx, ev.user, &ev.ability, ev.target, library)
 }
 
+/// The owner's granted ability ids in declared order (the resolution order).
+fn granted_abilities(ctx: &SimContext, owner: Entity) -> Vec<String> {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<Abilities>(owner, &PartTypeId::new(PART_ABILITIES))
+        .map(|a| a.list.clone())
+        .unwrap_or_default()
+}
+
+/// Resolve the first eligible reactive ability of `owner` against `attacker`
+/// for `trigger`. Eligibility is ordered (declared ability list) and terminal:
+/// at most one reactive resolves per trigger event, so a single miss cannot
+/// fire the same (or several) reactive twice.
+fn resolve_reactive(
+    ctx: &mut SimContext,
+    owner: Entity,
+    attacker: Entity,
+    trigger: ReactiveTrigger,
+    library: &Arc<RwLock<BlueprintLibrary>>,
+) {
+    for ability in granted_abilities(ctx, owner) {
+        let reactive = {
+            let lib = library.read().unwrap_or_else(|p| p.into_inner());
+            crate::abilities::ability_reactive(&lib, &ability)
+        };
+        let Some(reactive) = reactive else {
+            continue;
+        };
+        if !reactive.triggers(trigger) {
+            continue;
+        }
+        let now = ctx.clock() as i64;
+        let allowed = {
+            let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+            match broker.typed_part_mut::<AbilityResources>(
+                owner,
+                &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES),
+            ) {
+                Some(pools) => {
+                    pools.recharge_all(now);
+                    if !pools.ready(&ability, now) {
+                        false
+                    } else if reactive.once_per_fight {
+                        pools.consume_once(&ability, "trigger", 1)
+                    } else {
+                        true
+                    }
+                }
+                None => false,
+            }
+        };
+        if !allowed {
+            continue;
+        }
+        let _ = resolve_ability_now(ctx, owner, &ability, attacker, library);
+        return;
+    }
+}
+
+/// The incoming-attack reactive gate: when the defender owns a ready
+/// `attack_incoming` reactive, consume its per-encounter counter and cancel the
+/// whole attack before any draw.
+fn consume_incoming_reactive(
+    ctx: &mut SimContext,
+    defender: Entity,
+    _attacker: Entity,
+    library: &Arc<RwLock<BlueprintLibrary>>,
+) -> HandlerAction {
+    for ability in granted_abilities(ctx, defender) {
+        let reactive = {
+            let lib = library.read().unwrap_or_else(|p| p.into_inner());
+            crate::abilities::ability_reactive(&lib, &ability)
+        };
+        let Some(reactive) = reactive else {
+            continue;
+        };
+        if !reactive.triggers(ReactiveTrigger::AttackIncoming) {
+            continue;
+        }
+        let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+        let consumed = match broker.typed_part_mut::<AbilityResources>(
+            defender,
+            &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES),
+        ) {
+            Some(pools) => pools.consume_once(&ability, "trigger", 1),
+            None => false,
+        };
+        if consumed {
+            return HandlerAction::Cancel;
+        }
+    }
+    HandlerAction::Continue
+}
+
+/// The numbers one ability resolution reads: the effective (cached) values when
+/// the rules handler has written them, otherwise the raw declaration.
+struct AbilityNumbers {
+    damage: Option<(i64, i64)>,
+    mult: i64,
+    dtype: String,
+    cooldown: i64,
+}
+
+/// Resolve the effective values for `ability` on `user`. A cache entry wins; a
+/// missing cache falls back to the blueprint declaration. Structural facts
+/// (whether the ability has a damage part, its damage type) come from the
+/// blueprint, because an ability without a `parts.Damage` deals no damage even
+/// with a numeric cache.
+fn effective_numbers(
+    ctx: &SimContext,
+    user: Entity,
+    ability: &str,
+    library: &BlueprintLibrary,
+) -> AbilityNumbers {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    let cache = broker
+        .typed_part::<crate::abilities::AbilityEffective>(
+            user,
+            &PartTypeId::new(crate::abilities::PART_ABILITY_EFFECTIVE),
+        )
+        .and_then(|c| c.get(ability).cloned());
+    drop(broker);
+
+    // Declaration: the abilities' own blueprint, from the shared library the
+    // effect runtime resolves against.
+    let declaration = crate::abilities::ability_declaration(library, ability);
+    let mut numbers = AbilityNumbers {
+        damage: None,
+        mult: 100,
+        dtype: String::new(),
+        cooldown: 0,
+    };
+    if let Some(decl) = declaration {
+        numbers.cooldown = decl.cooldown;
+        numbers.mult = if decl.mult == 0 { 100 } else { decl.mult };
+        numbers.dtype = decl.dtype;
+        if decl.has_damage {
+            numbers.damage = Some((decl.lo, decl.hi));
+        }
+    }
+    if let Some(cache) = cache {
+        numbers.cooldown = cache.cooldown;
+        numbers.mult = cache.mult_or_default();
+        if numbers.damage.is_some() {
+            numbers.damage = Some((cache.lo, cache.hi));
+        }
+    }
+    numbers
+}
+
+/// Whether the actor may start a use of `ability` now: it owns a pool entry
+/// and the entry is ready after lazy accrual. An ability with no pool entry
+/// (a free ability) is always ready.
+fn ability_ready(ctx: &SimContext, user: Entity, ability: &str) -> bool {
+    let now = ctx.clock() as i64;
+    let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+    let Some(pools) = broker.typed_part_mut::<AbilityResources>(
+        user,
+        &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES),
+    ) else {
+        return true;
+    };
+    if pools.state(ability).is_none() {
+        return true;
+    }
+    pools.recharge_all(now);
+    pools.ready(ability, now)
+}
+
+/// Apply the effective pool numbers from the cache back onto the runtime pools
+/// (a rank that grows the pool raises the cap; a scaled recharge changes the
+/// accrual rate). No-op entries are skipped; deterministic id order.
+pub fn sync_resources_from_effective(broker: &mut EntityBroker, entity: Entity) {
+    let cache = broker
+        .typed_part::<crate::abilities::AbilityEffective>(
+            entity,
+            &PartTypeId::new(crate::abilities::PART_ABILITY_EFFECTIVE),
+        )
+        .cloned()
+        .unwrap_or_default();
+    let Some(pools) = broker.typed_part_mut::<AbilityResources>(
+        entity,
+        &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES),
+    ) else {
+        return;
+    };
+    for (ability, effective) in &cache.entries {
+        if let Some(state) = pools.entries.get_mut(ability) {
+            let new_max = effective.max.max(0);
+            // A rank that grows the pool refills the added slots (the pool
+            // starts full at its effective size); a shrink clamps.
+            if new_max > state.max {
+                state.charges += new_max - state.max;
+            }
+            state.max = new_max;
+            state.recharge = effective.recharge.max(0);
+            if state.charges > state.max {
+                state.charges = state.max;
+            }
+        }
+    }
+}
+
 /// The declarative ability resolution: commit the resource, roll
 /// `parts.Damage` on the forked combat stream, apply `parts.Effect` statuses in
 /// declared order, and push the target through the native `Move` seam.
@@ -996,37 +1279,47 @@ fn resolve_ability_now(
         return HandlerAction::Cancel;
     };
 
-    // Resource path: the pool stamped from this ability's `parts.Charges`.
-    // Spend inside the guard scope (the pool borrow lives as long as the
-    // broker write guard); a missing or empty pool cancels the event.
+    // Effective numbers: the script-written cache when present, otherwise the
+    // raw declaration (an ability without scaling stays script-free). The
+    // read is a plain part lookup — no script call on the resolution path.
+    let numbers = effective_numbers(ctx, user, ability, &lib);
+
+    // Resource path: commit one use of this ability's pool at the current
+    // game time (lazy accrual first, then the charge/cooldown spend). A
+    // missing pool, an empty pool or a live cooldown cancels the event.
+    let now = ctx.clock() as i64;
     let spent = {
         let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
-        let Some(pool) = broker.typed_part_mut::<Charges>(user, &PartTypeId::new(PART_CHARGES))
-        else {
-            return HandlerAction::Cancel;
-        };
-        pool.spend()
+        match broker.typed_part_mut::<AbilityResources>(
+            user,
+            &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES),
+        ) {
+            Some(pools) => {
+                pools.recharge_all(now);
+                pools.spend(ability, now, numbers.cooldown)
+            }
+            None => false,
+        }
     };
     if !spent {
         return HandlerAction::Cancel;
     }
 
-    // Damage: roll on the forked combat stream, dispatch TakeDamage.
-    if let Some(cfg) = bp.part(PART_DAMAGE) {
-        let Ok(dmg) = parse_part::<Damage>(PART_DAMAGE, cfg) else {
-            return HandlerAction::Cancel;
-        };
-        if dmg.lo > dmg.hi {
+    // Damage: roll the effective `lo..=hi`, scale by the effective multiplier,
+    // dispatch TakeDamage. A malformed range cancels.
+    if let Some((lo, hi)) = numbers.damage {
+        if lo > hi {
             return HandlerAction::Cancel;
         }
         let stream = ctx.stream(COMBAT_STREAM_LABEL);
-        let span = ((dmg.hi - dmg.lo) + 1).max(1) as u32;
-        let amount = dmg.lo + i64::from(stream.below(span));
+        let span = ((hi - lo) + 1).max(1) as u32;
+        let rolled = lo + i64::from(stream.below(span));
+        let amount = rolled * numbers.mult / 100;
         let _ = ctx.dispatch(TakeDamage {
             target,
             amount: i32::try_from(amount).unwrap_or(i32::MAX),
             source: DamageSource::Attack,
-            dtype: dmg.dtype,
+            dtype: numbers.dtype,
         });
     }
 
@@ -1410,6 +1703,20 @@ parts.Modifiers = { accuracy = -30 }
         .unwrap();
     }
 
+    /// The runtime resource entry for one ability (the per-ability pool).
+    fn pool_of(ctx: &SimContext, entity: Entity, ability: &str) -> crate::abilities::ResourceState {
+        ctx.broker
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .typed_part::<crate::abilities::AbilityResources>(
+                entity,
+                &PartTypeId::new(crate::abilities::PART_ABILITY_RESOURCES),
+            )
+            .and_then(|p| p.state(ability))
+            .cloned()
+            .expect("resource pool entry")
+    }
+
     // ------------------------------------------------------------------
     // part payloads
     // ------------------------------------------------------------------
@@ -1429,9 +1736,7 @@ parts.Modifiers = { accuracy = -30 }
         assert_eq!(eff.push, 1);
         assert_eq!(eff.script, "");
         let ch: Charges = bp.part(PART_CHARGES).unwrap().clone().try_into().unwrap();
-        assert_eq!((ch.max, ch.recharge), (3, 1200));
-        // the blueprint declaration carries no runtime charge count
-        assert_eq!(ch.charges, 0);
+        assert_eq!((ch.max, ch.recharge, ch.cooldown), (3, 1200, 0));
 
         let sbp = lib.get("Status_Staggered").unwrap();
         let mods: Modifiers = sbp
@@ -1700,13 +2005,7 @@ parts.Modifiers = { accuracy = -30 }
         grant(&mut ctx, user, "Ability_ShieldBash");
         let target = spawn_at(&mut ctx, 6, 5);
 
-        let pool_before = ctx
-            .broker
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .typed_part::<Charges>(user, &PartTypeId::new(PART_CHARGES))
-            .unwrap()
-            .clone();
+        let pool_before = pool_of(&ctx, user, "Ability_ShieldBash");
         assert_eq!(pool_before.charges, 3);
 
         let out = ctx
@@ -1719,13 +2018,7 @@ parts.Modifiers = { accuracy = -30 }
             .unwrap();
         assert!(!matches!(out, EventOutcome::Cancelled { .. }));
 
-        let after = ctx
-            .broker
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .typed_part::<Charges>(user, &PartTypeId::new(PART_CHARGES))
-            .unwrap()
-            .clone();
+        let after = pool_of(&ctx, user, "Ability_ShieldBash");
         assert_eq!(after.charges, 2, "one use spends one native charge");
 
         // three more uses exhaust the pool; the fourth cancels (no spend)
@@ -1746,13 +2039,7 @@ parts.Modifiers = { accuracy = -30 }
             })
             .unwrap();
         assert!(matches!(out, EventOutcome::Cancelled { .. }));
-        let last = ctx
-            .broker
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .typed_part::<Charges>(user, &PartTypeId::new(PART_CHARGES))
-            .unwrap()
-            .clone();
+        let last = pool_of(&ctx, user, "Ability_ShieldBash");
         assert_eq!(last.charges, 0);
     }
 
@@ -2101,11 +2388,16 @@ parts.Modifiers = { accuracy = -30 }
             names,
             vec![
                 "Abilities",
+                "AbilityEffective",
+                "AbilityResources",
                 "Charges",
                 "Damage",
                 "Derived",
                 "Effect",
                 "Modifiers",
+                "Reactive",
+                "Scaling",
+                "Skills",
                 "StatusEffects",
                 "Team",
                 "WindUp"
@@ -2129,13 +2421,7 @@ parts.Modifiers = { accuracy = -30 }
         let mut ctx = effects_context();
         let user = spawn(&mut ctx);
         grant(&mut ctx, user, "Ability_ShieldBash");
-        let pool = ctx
-            .broker
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .typed_part::<Charges>(user, &PartTypeId::new(PART_CHARGES))
-            .unwrap()
-            .clone();
+        let pool = pool_of(&ctx, user, "Ability_ShieldBash");
         assert_eq!((pool.max, pool.recharge, pool.charges), (3, 1200, 3));
     }
 

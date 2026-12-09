@@ -836,6 +836,25 @@ impl Event for RecomputeDerived {
     }
 }
 
+/// Request a rebuild of `entity`'s effective ability cache. The dirtying set is
+/// spawn of an entity carrying `Skills` or `Abilities`, the grant seam, a
+/// scripted write to `Skills`, and an ability/skill/tuning content reload. The
+/// engine's handler clears the cache and forwards the event to the ability
+/// rules handler, which writes the scaled values; native resolution then reads
+/// the cache without any script call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecomputeAbilities {
+    pub entity: Entity,
+}
+
+impl Event for RecomputeAbilities {
+    const NAME: &'static str = "RecomputeAbilities";
+
+    fn entity(&self) -> Entity {
+        self.entity
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Handler storage
 // ---------------------------------------------------------------------------

@@ -82,6 +82,9 @@ pub struct SharedSim {
     /// once dispatch returns and dispatches `RecomputeDerived` per id, FIFO
     /// order (deterministic).
     recompute_queue: Mutex<Vec<u64>>,
+    /// Script-facing entity ids whose `Skills` were written by a scripted
+    /// `set_part`: the ability cache is rebuilt for them after dispatch.
+    ability_recompute_queue: Mutex<Vec<u64>>,
     /// Whether a `rules/stats.luau` handler was registered by the engine at
     /// install time (the fail-closed spawn gate; set by the sim, read by the
     /// scripted spawn path which has no host access).
@@ -109,6 +112,23 @@ impl SharedSim {
         self.recompute_queue
             .lock()
             .expect("recompute queue lock")
+            .drain(..)
+            .collect()
+    }
+
+    /// Queue a script-facing entity id for an ability-cache rebuild.
+    pub fn push_ability_recompute(&self, id: u64) {
+        self.ability_recompute_queue
+            .lock()
+            .expect("ability recompute queue lock")
+            .push(id);
+    }
+
+    /// Drain the queued ability-recompute ids, in queue order.
+    pub fn drain_ability_recompute(&self) -> Vec<u64> {
+        self.ability_recompute_queue
+            .lock()
+            .expect("ability recompute queue lock")
             .drain(..)
             .collect()
     }
@@ -266,6 +286,7 @@ impl Default for SharedSim {
             script_entities: RwLock::new(BTreeMap::new()),
             pending_deaths: Mutex::new(Vec::new()),
             recompute_queue: Mutex::new(Vec::new()),
+            ability_recompute_queue: Mutex::new(Vec::new()),
             stats_armed: AtomicBool::new(false),
         }
     }
@@ -299,15 +320,45 @@ impl SimWorldAccess {
                 PartValue::Int(h.hp as i64),
             )]));
         }
-        if let Some(c) = part
+        if let Some(a) = part
             .as_any()
-            .downcast_ref::<tessera_core::effects::Charges>()
+            .downcast_ref::<tessera_core::effects::Abilities>()
         {
-            return Some(BTreeMap::from([
-                ("max".to_string(), PartValue::Int(c.max)),
-                ("recharge".to_string(), PartValue::Int(c.recharge)),
-                ("charges".to_string(), PartValue::Int(c.charges)),
-            ]));
+            return Some(BTreeMap::from([(
+                "list".to_string(),
+                PartValue::List(a.list.iter().map(|id| PartValue::Str(id.clone())).collect()),
+            )]));
+        }
+        if let Some(pools) = part
+            .as_any()
+            .downcast_ref::<tessera_core::abilities::AbilityResources>()
+        {
+            let mut fields = BTreeMap::new();
+            for (ability, state) in &pools.entries {
+                for (key, value) in [
+                    ("charges", state.charges),
+                    ("max", state.max),
+                    ("recharge", state.recharge),
+                    ("acc_epoch", state.acc_epoch),
+                    ("cd_until", state.cd_until),
+                    ("granted_rank", state.granted_rank),
+                ] {
+                    fields.insert(format!("{ability}.{key}"), PartValue::Int(value));
+                }
+            }
+            return Some(fields);
+        }
+        if let Some(skills) = part
+            .as_any()
+            .downcast_ref::<tessera_core::abilities::Skills>()
+        {
+            return Some(
+                skills
+                    .ranks
+                    .iter()
+                    .map(|(k, v)| (k.clone(), PartValue::Int(*v)))
+                    .collect(),
+            );
         }
         if let Some(st) = part
             .as_any()
@@ -558,6 +609,29 @@ impl WorldAccess for SimWorldAccess {
                 .map_err(|msg| ScriptError::Internal(format!("Derived write rejected: {msg}")))?;
             b.insert_part(e, id.clone(), Box::new(derived))
                 .map_err(|er| ScriptError::Internal(format!("set_part Derived: {er}")))?;
+            return Ok(());
+        }
+        // The ability-effective cache: written only by the ability rules
+        // handler, validated natively when the write commits (unknown fields,
+        // malformed keys and non-integer values fail closed).
+        if name == tessera_core::abilities::PART_ABILITY_EFFECTIVE {
+            let effective = tessera_core::abilities::AbilityEffective::from_fields(&fields)
+                .map_err(|msg| {
+                    ScriptError::Internal(format!("AbilityEffective write rejected: {msg}"))
+                })?;
+            b.insert_part(e, id.clone(), Box::new(effective))
+                .map_err(|er| ScriptError::Internal(format!("set_part AbilityEffective: {er}")))?;
+            return Ok(());
+        }
+        // Skill ranks are build state: a scripted write replaces the whole rank
+        // map (bounded ranks) and dirties the ability cache, because the rank
+        // is the scaling base.
+        if name == tessera_core::abilities::PART_SKILLS {
+            let skills = tessera_core::abilities::Skills::from_fields(&fields)
+                .map_err(|msg| ScriptError::Internal(format!("Skills write rejected: {msg}")))?;
+            b.insert_part(e, id.clone(), Box::new(skills))
+                .map_err(|er| ScriptError::Internal(format!("set_part Skills: {er}")))?;
+            self.shared.push_ability_recompute(entity);
             return Ok(());
         }
         // Gear build state: a scripted write to `Equipment` replaces the whole
@@ -879,6 +953,12 @@ impl WorldRead for SimWorldAccess {
         let world = self.shared.read_world()?;
         tessera_core::items::item_info(&world, id)
     }
+
+    fn ability_declaration(&self, id: &str) -> Option<tessera_core::abilities::AbilityDeclaration> {
+        let world = self.shared.read_world()?;
+        let lib = world.library().read().ok()?;
+        tessera_core::abilities::ability_declaration(&lib, id)
+    }
 }
 
 /// A deterministic seed for `engine.spawn_at(blueprint)` random placement.
@@ -1093,6 +1173,11 @@ impl ScriptBridge {
     /// `set_part` writes to `Attributes`/`Level`; the sim dispatches each).
     pub fn drain_recompute(&self) -> Vec<u64> {
         self.shared.drain_recompute()
+    }
+
+    /// Drain the scripted `Skills`-write ability-recompute queue.
+    pub fn drain_ability_recompute(&self) -> Vec<u64> {
+        self.shared.drain_ability_recompute()
     }
 }
 

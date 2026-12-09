@@ -321,6 +321,13 @@ pub trait WorldRead: Send + Sync + 'static {
     /// an item-policy script needs (name, slot, weight, tier, price, weapon and
     /// armor numbers). `None` for an unknown id — scripts fail closed.
     fn item_info(&self, id: &str) -> Option<tessera_core::items::ItemInfo>;
+    /// Read-only ability blueprint projection for the ability rules handler:
+    /// the authored declaration plus its per-rank scaling steps. `None` for an
+    /// unknown id (scripts fail closed).
+    fn ability_declaration(&self, id: &str) -> Option<tessera_core::abilities::AbilityDeclaration> {
+        let _ = id;
+        None
+    }
 }
 
 /// A default [`WorldRead`] used when a host is built without a reader (tests /
@@ -956,6 +963,47 @@ impl ScriptHost {
             })?,
         )?;
 
+        // ability -> read-only projection of one ability blueprint: the
+        // authored declaration and its per-rank scaling steps. `nil` for an
+        // unknown id (fail-closed nil-read). The ability rules handler reads
+        // this once per recompute and never re-parses content itself.
+        let world_read = shared.world_read.clone();
+        t.set(
+            "ability",
+            lua.create_function(move |lua2, id: String| {
+                let value: Value = match world_read.ability_declaration(&id) {
+                    None => Value::Nil,
+                    Some(decl) => {
+                        let tbl = lua2.create_table()?;
+                        tbl.set("id", id.clone())?;
+                        tbl.set("max", decl.max)?;
+                        tbl.set("recharge", decl.recharge)?;
+                        tbl.set("cooldown", decl.cooldown)?;
+                        tbl.set("lo", decl.lo)?;
+                        tbl.set("hi", decl.hi)?;
+                        tbl.set("mult", decl.mult)?;
+                        tbl.set("acc_bonus", decl.acc_bonus)?;
+                        tbl.set("has_damage", decl.has_damage)?;
+                        let per_rank = lua2.create_table()?;
+                        for (k, v) in &decl.per_rank {
+                            per_rank.set(k.as_str(), *v)?;
+                        }
+                        tbl.set("per_rank", per_rank)?;
+                        let grants = lua2.create_table()?;
+                        for (i, (skill, rank)) in decl.grants.iter().enumerate() {
+                            let entry = lua2.create_table()?;
+                            entry.set("skill", skill.as_str())?;
+                            entry.set("rank", *rank)?;
+                            grants.set(i + 1, entry)?;
+                        }
+                        tbl.set("grants", grants)?;
+                        Value::Table(tbl)
+                    }
+                };
+                Ok(value)
+            })?,
+        )?;
+
         // tuning -> read-only view of one typed tuning table. Returns a Lua
         // proxy table; a missing table or missing key raises a script error
         // (fail-closed, matching how the rest of the API treats absent
@@ -1093,6 +1141,7 @@ impl ScriptHost {
             "ActorTurnStart",
             "Death",
             "RecomputeDerived",
+            "RecomputeAbilities",
         ]
     }
 
@@ -1325,6 +1374,12 @@ impl ScriptHost {
             // `resist_<type>`, `threshold_<type>`), validated natively when
             // the write commits (Combat::from_fields rejects non-integers,
             // unknown keys and unknown damage types).
+        } else if name == tessera_core::abilities::PART_ABILITY_EFFECTIVE
+            || name == tessera_core::abilities::PART_SKILLS
+        {
+            // Open maps validated natively when the write commits: the
+            // effective ability cache (`<ability id>.<field>`) and the skill
+            // rank map (`<skill id>` -> rank in `[0, 5]`).
         } else {
             let writable = self.writable_native.get(name).cloned().unwrap_or_default();
             if fields.keys().any(|f| !writable.contains(f.as_str())) {
