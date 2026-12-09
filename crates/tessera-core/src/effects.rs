@@ -1249,7 +1249,13 @@ pub fn sync_resources_from_effective(broker: &mut EntityBroker, entity: Entity) 
     };
     for (ability, effective) in &cache.entries {
         if let Some(state) = pools.entries.get_mut(ability) {
-            state.max = effective.max.max(0);
+            let new_max = effective.max.max(0);
+            // A rank that grows the pool refills the added slots (the pool
+            // starts full at its effective size); a shrink clamps.
+            if new_max > state.max {
+                state.charges += new_max - state.max;
+            }
+            state.max = new_max;
             state.recharge = effective.recharge.max(0);
             if state.charges > state.max {
                 state.charges = state.max;

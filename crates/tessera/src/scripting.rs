@@ -320,6 +320,15 @@ impl SimWorldAccess {
                 PartValue::Int(h.hp as i64),
             )]));
         }
+        if let Some(a) = part
+            .as_any()
+            .downcast_ref::<tessera_core::effects::Abilities>()
+        {
+            return Some(BTreeMap::from([(
+                "list".to_string(),
+                PartValue::List(a.list.iter().map(|id| PartValue::Str(id.clone())).collect()),
+            )]));
+        }
         if let Some(pools) = part
             .as_any()
             .downcast_ref::<tessera_core::abilities::AbilityResources>()

@@ -272,19 +272,22 @@ impl ResourceState {
         }
     }
 
-    /// Whether a use is legal at `now` (a pool charge available and no live
-    /// cooldown).
+    /// Whether a use is legal at `now`: a pool charge available (free for a
+    /// cooldown-only ability) and no live cooldown.
     pub fn ready(&self, now: i64) -> bool {
-        self.charges > 0 && now >= self.cd_until
+        let has_charge = self.max <= 0 || self.charges > 0;
+        has_charge && now >= self.cd_until
     }
 
-    /// Commit one use at `now`: consume a charge and, when `cooldown > 0`,
-    /// start the cooldown. `false` when the pool is not ready.
+    /// Commit one use at `now`: consume a charge (charge pools only) and, when
+    /// `cooldown > 0`, start the cooldown. `false` when the pool is not ready.
     pub fn spend(&mut self, now: i64, cooldown: i64) -> bool {
         if !self.ready(now) {
             return false;
         }
-        self.charges -= 1;
+        if self.max > 0 {
+            self.charges -= 1;
+        }
         if cooldown > 0 {
             self.cd_until = now + cooldown;
         }

@@ -89,6 +89,7 @@ struct Fixture {
     lib: Arc<RwLock<BlueprintLibrary>>,
     actor: Entity,
     target: Entity,
+    ability: String,
 }
 
 impl Fixture {
@@ -120,6 +121,7 @@ impl Fixture {
             lib,
             actor,
             target,
+            ability: ability.to_string(),
         }
     }
 
@@ -132,7 +134,7 @@ impl Fixture {
                 self.actor,
                 &PartTypeId::new(tessera_core::abilities::PART_ABILITY_RESOURCES),
             )
-            .and_then(|p| p.state("Ability_TestSlam").map(|s| s.charges))
+            .and_then(|p| p.state(&self.ability).map(|s| s.charges))
             .unwrap_or(-1)
     }
 
