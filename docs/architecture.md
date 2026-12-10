@@ -1,6 +1,6 @@
 # Tessera architecture plan
 
-Status: implementation status reconciled through S4 (2026-12-10). Decisions marked **(decided)** were settled with the project owner;
+Status: implementation status reconciled through S4b (2026-12-10). Decisions marked **(decided)** were settled with the project owner;
 everything else is a proposal to revisit when its milestone starts. Library choices were made
 from prior knowledge, so re-check versions and maintenance status before adopting each one.
 
@@ -89,6 +89,7 @@ The implementation-level diagrams live in [`docs/design/`](design/README.md):
 - [Typed event bus](design/events.md)
 - [Script bridge](design/script-bridge.md)
 - [World, zones, generation, and spatial queries](design/world.md)
+- [Native game UI](design/ui.md)
 
 They use the current Rust identifiers and mark planned boundaries explicitly.
 
@@ -181,9 +182,10 @@ Run as small batches with human review between each.
 - [x] **S2 Melee combat, gear, and Knight:** typed `Attack` resolution through `BeforeHit` and hit/miss/block/crit/damage/death events; named `combat` RNG stream; equipment/inventory and item parts with armor-load speed recompute; Knight/Goblin Raider content; and the seeded doorway/open phase-1 batch harness.
 - [x] **S3 Abilities and statuses:** declarative Knight skills with rank scaling, charges/cooldowns, adjacent/line/area legality, status lifecycle and save persistence, telegraphed wind-ups, cancellation/completion, phase-2 bands, and no-stun-lock verification. Headless traces cover the native/script boundary; the human UI surface remains in S4b.
 - [x] **S4 Skills and progression:** persistent `Progression`, `Teacher`, `Tome`, class/race build and skill-rank state; native validation with Luau cost/discount policy; console character creation/training; v5 save migration; deterministic build decisions and byte-identical replay, including renderable state after load.
+- [x] **S4b Game UI shell:** native `wgpu` instanced-cell/glyph-atlas overlays for the HUD, message log, menus, Knight creation, inventory/equipment, ability bar, and adjacent/line/area targeting; save/continue preserves `RenderTile` and drawn cells. `egui` remains the dev console and read-only inspector only.
 - [ ] **M8 Field of view:** recursive shadowcasting line of sight, visibility for the player and AI detection. Deferred from M6 by owner decision; detection was straight-line distance until then.
 
-After M8, the slice is planned as S0–S11 plus the S4b game-UI shell in `docs/roadmap.md`: schema spike; stats; melee/gear/Knight and the first sim harness phase; abilities/statuses; progression; the parallel game-UI shell; Cleric; Wizard; Rogue/stealth; creatures/AI/loot; sites/worldgen; quests/NPCs/shops; and final integration. **S0 (schema spike), S1 (stats and derived values), S2 (melee combat, gear, Knight, and phase-1 harness), S3 (abilities, statuses, Knight skills, and phase-2 harness), and S4 (progression, build flow, save/replay) are complete** — S4 adds persistent progression parts, class/race creation, teacher/tome policy, v5 migration, and deterministic replay evidence. M8 can run alongside S3–S6 and the S4b shell, while S0 gates S3 (now settled). The shipped native/script boundary is explicit: `tessera-core` owns typed parts, integer arithmetic, clamping, invariants, event plumbing, target legality, timing, status lifecycle, progression persistence and validation, save/world hooks, cached `Derived`, combat resolution, equipment state, and the read-only inspector projection; `tessera-script` owns ability/progression rules, per-rank scaling, targeting/effect policy, discounts, unlock policy, combat inputs, and tuning policy; native hot-loop reads use caches and make no script calls.
+After M8, the slice is planned as S0–S11 plus the S4b game-UI shell in `docs/roadmap.md`: schema spike; stats; melee/gear/Knight and the first sim harness phase; abilities/statuses; progression; the game-UI shell; Cleric; Wizard; Rogue/stealth; creatures/AI/loot; sites/worldgen; quests/NPCs/shops; and final integration. **S0 (schema spike), S1 (stats and derived values), S2 (melee combat, gear, Knight, and phase-1 harness), S3 (abilities, statuses, Knight skills, and phase-2 harness), S4 (progression, build flow, save/replay), and S4b (native game UI) are complete** — S4 adds persistent progression parts, class/race creation, teacher/tome policy, v5 migration, and deterministic replay evidence. M8 can run alongside S3–S6 and the S4b shell, while S0 gates S3 (now settled). The shipped native/script boundary is explicit: `tessera-core` owns typed parts, integer arithmetic, clamping, invariants, event plumbing, target legality, timing, status lifecycle, progression persistence and validation, save/world hooks, cached `Derived`, combat resolution, equipment state, and the read-only inspector projection; `tessera-script` owns ability/progression rules, per-rank scaling, targeting/effect policy, discounts, unlock policy, combat inputs, and tuning policy; native hot-loop reads use caches and make no script calls.
 
 Open planning questions are recorded in `docs/roadmap.md` rather than silently decided: whether to retain S labels after M8, blueprint versus new loader kinds, declarative versus script-only effects, stat modifier and derived-value strategies, bot-policy/scenario formats, and the CI band subset.
 
