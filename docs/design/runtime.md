@@ -38,6 +38,10 @@ flowchart TD
     Rules --> Finalize["recompute::finalize_derived\nmods + clamps + HP invariant"]
     Finalize --> Cache["effects::Derived\nreplace cached values"]
     Cache --> Native
+    LevelUp["LevelUp / SkillLearned\nprogression events"] --> Bus
+    Build["character build\nclass / race / preset"] --> Progression["progression.rs\nvalidate points, caps, ranks"]
+    Progression --> LevelUp
+    Replay["progression replay\nseed + build decisions"] --> Build
     Bus --> Outcome["EventOutcome\nhandled / modified / cancelled"]
     Outcome --> Charge["Scheduler charges energy\nunless action cancelled"]
     Charge --> Next["next ready actor"]
@@ -53,4 +57,4 @@ flowchart TD
     RendererOwner -.-> Renderer
 ```
 
-**Legend:** `Move`, `Attack`, `BeforeHit`, `Hit`, `Missed`, `Blocked`, `TakeDamage`, `Death`, `UseAbility`, `RecomputeDerived`, and `ActorTurnStart` are typed events. Native validates adjacent/line/area targets, owns fixed timing and wind-up cancellation/completion, and resolves combat on the named `combat` stream; scripts provide ability policy and cached inputs. Status application uses the named `status` stream where potency rolls exist, and status expiry/stacking/modifiers are native. Equipment and inventory are persistent item parts, while `Combat` and `Derived` are rebuilt caches. The renderer is downstream of state reads; it never dispatches events or mutates the broker. Native hot-loop reads use caches and do not call scripts.
+**Legend:** `Move`, `Attack`, `BeforeHit`, `Hit`, `Missed`, `Blocked`, `TakeDamage`, `Death`, `UseAbility`, `RecomputeDerived`, `LevelUp`, `SkillLearned`, and `ActorTurnStart` are typed events. Native validates adjacent/line/area targets, owns fixed timing and wind-up cancellation/completion, progression invariants, and combat resolution on named streams; scripts provide ability/progression policy and cached inputs. Status application uses the named `status` stream where potency rolls exist, and status expiry/stacking/modifiers are native. Equipment, inventory, progression and build inputs are persistent state, while `Combat` and `Derived` are rebuilt caches. The renderer is downstream of state reads; it never dispatches events or mutates the broker. Native hot-loop reads use caches and do not call scripts.

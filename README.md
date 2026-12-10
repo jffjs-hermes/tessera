@@ -11,9 +11,11 @@ inspired by Caves of Qud. Desktop only (Linux/macOS/Windows; CI builds and tests
 bus + energy scheduler wired into the demo), M4 (Luau scripting), M5 (mod loader), M6 (world slice
 and demo) and M7 (saves and tooling) complete, and S0 (schema spike: typed tuning, native
 effects/status lifecycle, Shield Bash vertical slice) shipped. S1 (stats and derived values),
-S2 (melee combat, gear, and Knight, including the phase-1 sim harness), and S3 (Knight
-abilities/statuses, wind-ups, and the phase-2 harness) are complete. The M8 (field
-of view) milestone can run alongside S4–S6 per the roadmap.
+S2 (melee combat, gear, and Knight, including the phase-1 sim harness), S3 (Knight
+abilities/statuses, wind-ups, and the phase-2 harness), and S4 (progression, character
+builds, save migration, and deterministic replay) are complete. S4b is the next
+slice surface: the native world-rendered game UI shell; the M8 (field of view)
+milestone can run alongside S4b and S5–S6 per the roadmap.
 
 ## Run
 
@@ -95,6 +97,24 @@ out of the dependency graph entirely):
 - `--features devtools` also honors the same `--exec / --save-dir / --load`
   startup flags; the headless parser + executor above cover the grammar without
   any window.
+
+### Progression save/replay verification
+
+The merged S4 progression surface is directly runnable without a window:
+
+```sh
+cargo test -p tessera --test progression_budget --test progression_build \
+  --test progression_replay --test progression_save_roundtrip
+cargo run -p tessera --example progression_replay_trace --quiet
+```
+
+The tests cover the level-5 Knight budget (16 available, 12 spent, 4 remaining),
+teacher/tome caps, v5 save migration and byte-identical replay. The trace prints
+`before save`, `after load`, and `replayed from scratch` sections; each shows the
+same level/ranks, and `tile creature.knight at (2,2)` confirms the renderable state
+survived the round trip. The command exits with `PASS: save -> load and replay
+produce the identical progression/build trace`. The console remains the human
+interactive control surface until S4b supplies native world-rendered screens.
 
 ## The demo cave
 

@@ -58,10 +58,10 @@ Execution order: M4, M6 (world slice and demo), M5 (mod loader), M7, M8. M8 may 
 
 ### S4 — Skills and progression
 
-- **Gap and surface:** add skill/rank blueprints, XP/levels, point costs, class discounts, teacher caps, tomes, class/race presets, and console-level character creation. Keep the slice's 15 skills bounded; rank and gear scaling remain data-driven.
-- **Subsystems and boundary:** core persistence and event bus for XP/LevelUp/SkillLearned; Luau progression rules over `Tuning_Progression`; UI console/inspector and a teacher stub. Native owns points non-negativity and rank-cap invariants; scripts own discounts, unlock policy, and costs.
-- **Dependencies and missing capability:** follows S3; current engine has no progression, character build, teacher, or XP state. Save schema must preserve learned ranks and XP, and replay output must include build decisions.
-- **Harness and acceptance:** create a Knight, reach level 5, learn ranks II/III through a teacher stub, and verify deterministic budget totals; extend build fixtures for later classes.
+- [x] **S4 complete (2026-12-10):** progression parts and Luau tuning, XP/levels and deterministic point budgets, class/race character creation, teacher and tome rank caps, console build commands, save/load migration to v5, and byte-identical progression replay shipped. The level-5 Knight fixture reaches the approved 16/12/4 budget row; the replay trace confirms equal progression state and the visible `creature.knight` render tile before and after load.
+- **Subsystems and boundary:** core persistence and event bus for XP/LevelUp/SkillLearned; Luau progression rules over `Tuning_Progression`; console/inspector and teacher/tome content. Native owns points non-negativity and rank-cap invariants; scripts own discounts, unlock policy, and costs.
+- **Delivered capability:** follows S3; `Progression`, `Teacher`, and `Tome` state, class/race creation, save v5 migration, and replay build decisions are implemented and exercised by the console and headless harness.
+- **Harness and acceptance:** create a Knight, reach level 5, learn ranks II/III through a teacher stub, and verify deterministic budget totals; extend build fixtures for later classes. **Verified:** `cargo test -p tessera --test progression_budget --test progression_build --test progression_replay --test progression_save_roundtrip` (11 passing tests) and `cargo run -p tessera --example progression_replay_trace --quiet` (save/load/replay trace and render tile agree).
 - **Decomposition hint:** progression parts/rules, build/teacher console path, then save/replay and headless progression tests.
 
 ### S4b — Game UI shell (parallel with M8)
@@ -136,4 +136,4 @@ These choices remain explicit review questions rather than silent architecture d
 
 ## Status notes
 
-M5 is complete on the board and here. S2 is complete; M8 remains planned and deferred from M6. M7 save/load render-tile preservation was addressed separately; any remaining save/render regression must be verified before S9–S11 rely on visual round trips.
+M5 is complete on the board and here. S2, S3, and S4 are complete; M8 remains planned and deferred from M6. S4's v5 save/load path preserves progression state and render tiles, and its replay trace is byte-identical. S4b remains the future native game-UI shell; the current progression acceptance surface is the console and headless harness. M7 save/load render-tile preservation was addressed separately; any remaining save/render regression must be verified before S9–S11 rely on visual round trips.

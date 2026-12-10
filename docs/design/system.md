@@ -23,6 +23,8 @@ flowchart LR
         Derived["effects::Derived\ncached derived values"]
         Combat["combat.rs\nattack resolution + combat cache"]
         Items["items.rs\nequipment + inventory"]
+        Progression["progression.rs\nProgression, Teacher, Tome"]
+        Save["save.rs\nversioned persistence + replay state"]
         Vfs --> World
         Vfs --> Zone
         World --> Broker
@@ -34,6 +36,9 @@ flowchart LR
         Events --> Derived
         Combat --> Events
         Items --> Broker
+        Progression --> Events
+        Progression --> Broker
+        Save --> Broker
     end
 
     subgraph Script["tessera-script — Luau host"]
@@ -68,4 +73,4 @@ flowchart LR
     PlannedMods -. future loader boundary .-> Vfs
 ```
 
-**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `combat.rs` resolves `Attack` using cached `Derived`/`Combat` inputs and the named `combat` RNG stream; `items.rs` owns persistent equipment/inventory parts. `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` is planned as a separate crate; the current mod loading path is in the existing core/binary code.
+**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `combat.rs` resolves `Attack` using cached `Derived`/`Combat` inputs and the named `combat` RNG stream; `items.rs` owns persistent equipment/inventory parts; `progression.rs` validates persistent progression parts and dispatches `LevelUp`/`SkillLearned` while Luau supplies costs, discounts, and unlock policy. `save.rs` persists progression/build decisions and restores renderable state. `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` is planned as a separate crate; the current mod loading path is in the existing core/binary code.
