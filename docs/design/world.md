@@ -23,7 +23,9 @@ flowchart TD
     Derived["effects::Derived\ncached speed"] --> Native
     Native -->|hot-loop speed read| Derived
     Zone --> Render["Sim::map / renderables\nread-only presentation"]
+    Render --> Cells["ui::shell::compose\nworld cells + overlays"]
+    Cells --> Atlas["wgpu instanced-cell\nglyph atlas frame"]
     WorldMap -.-> Planned["multi-zone traversal / portals — planned"]
 ```
 
-**Legend:** terrain is separate from occupancy: a cell can be walkable yet occupied by an entity. `WorldMap` already supports multiple named zones, while the demo simulates one zone. Scheduler/hot-loop speed reads use cached `Derived.speed` and never invoke Luau. The dashed portal/traversal node is explicitly planned rather than a current connection.
+**Legend:** terrain is separate from occupancy: a cell can be walkable yet occupied by an entity. `WorldMap` already supports multiple named zones, while the demo simulates one zone. `Sim::renderables` supplies world cells and `ui::shell::compose` adds HUD, log, dialog, and targeting cells before the same instanced-cell/glyph-atlas frame is submitted. Scheduler/hot-loop speed reads use cached `Derived.speed` and never invoke Luau. The dashed portal/traversal node is explicitly planned rather than a current connection.

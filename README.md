@@ -12,16 +12,17 @@ bus + energy scheduler wired into the demo), M4 (Luau scripting), M5 (mod loader
 and demo) and M7 (saves and tooling) complete, and S0 (schema spike: typed tuning, native
 effects/status lifecycle, Shield Bash vertical slice) shipped. S1 (stats and derived values),
 S2 (melee combat, gear, and Knight, including the phase-1 sim harness), S3 (Knight
-abilities/statuses, wind-ups, and the phase-2 harness), and S4 (progression, character
-builds, save migration, and deterministic replay) are complete. S4b is the next
-slice surface: the native world-rendered game UI shell; the M8 (field of view)
-milestone can run alongside S4b and S5–S6 per the roadmap.
+abilities/statuses, wind-ups, and the phase-2 harness), S4 (progression, character
+builds, save migration, and deterministic replay), and S4b (native world-rendered
+game UI shell) are complete. M8 (field of view) is the next milestone; S5–S6 remain
+planned per the roadmap.
 
 ## Run
 
 ```sh
 cargo run -p tessera            # arrows / WASD / hjklyubn / numpad to move, `.`/Space/numpad 5 to wait, `e` zap, Esc to quit
 cargo run -p tessera -- --headless 12   # run 12 scripted actions, print final map + event log, exit 0
+cargo run -p tessera -- --ui-frame 2 --ui-panel creation  # print the native world + HUD + log + creation overlay
 cargo run -p tessera -- --help
 cargo run -p tessera --features devtools      # windowed devtools: backtick = console panel, F3 = entity inspector
 ```
@@ -33,6 +34,8 @@ WASD, `hjklyubn`, and the numpad (all eight directions — `7 8 9` / `4 6` /
 it instead of moving (bump rule). A wall-blocked move is cancelled (costs no
 energy). `--headless <n>` is the display-free smoke
 path CI can run — it prints the final map then the one-event-per-line log.
+`--ui-frame <n>` prints a composed native UI frame; `--ui-panel` accepts
+`title`, `pause`, `inventory`, `sheet`, `creation`, or `saves`.
 `--zone <id>` selects a named zone (`data/base/zones/*.toml`); the zone defaults
 to the single zone in the pack. `--mods <dir>` discovers local directory and zip
 mods (default `data/mods`); the shipped `sample-mod` adds a Bogling creature,
@@ -114,7 +117,8 @@ teacher/tome caps, v5 save migration and byte-identical replay. The trace prints
 same level/ranks, and `tile creature.knight at (2,2)` confirms the renderable state
 survived the round trip. The command exits with `PASS: save -> load and replay
 produce the identical progression/build trace`. The console remains the human
-interactive control surface until S4b supplies native world-rendered screens.
+The interactive game surface is native world-rendered UI; egui remains limited to the
+development console and read-only inspector.
 
 ## The demo cave
 
@@ -160,7 +164,7 @@ Content lives in `data/base/`, which is meant to use the same format as mods.
 - **Determinism.** See [docs/determinism.md](docs/determinism.md).
 - **All content loads through `Vfs`** (directory now; zip/in-memory for mods and tests).
 
-See [docs/architecture.md](docs/architecture.md) for the full plan, [docs/design/](docs/design/README.md) for implementation diagrams, [S3 integration verification](docs/s3-integration-verification.md) for the shipped ability/status evidence, and [docs/roadmap.md](docs/roadmap.md) for milestone status. Content authors should start with [docs/blueprint-authoring.md](docs/blueprint-authoring.md) and [docs/best-practices.md](docs/best-practices.md).
+See [docs/architecture.md](docs/architecture.md) for the full plan, [docs/design/](docs/design/README.md) for implementation diagrams, including the [native game UI](docs/design/ui.md), [S3 integration verification](docs/s3-integration-verification.md) for the shipped ability/status evidence, and [docs/roadmap.md](docs/roadmap.md) for milestone status. Content authors should start with [docs/blueprint-authoring.md](docs/blueprint-authoring.md) and [docs/best-practices.md](docs/best-practices.md).
 
 ## License
 
