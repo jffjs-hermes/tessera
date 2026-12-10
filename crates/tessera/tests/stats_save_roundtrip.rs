@@ -263,7 +263,14 @@ fn save_load_round_trip_preserves_stat_parts_and_rebuilds_derived() {
     let ab = b
         .typed_part::<tessera_core::effects::Abilities>(p2, &PartTypeId::new("Abilities"))
         .expect("Abilities restored");
-    assert_eq!(ab.list, vec!["Ability_ShieldBash"]);
+    assert_eq!(
+        ab.list,
+        vec![
+            "Ability_ShieldBash",
+            "Ability_PiercingThrust",
+            "Ability_SweepingCut"
+        ]
+    );
     let pool = b
         .typed_part::<tessera_core::abilities::AbilityResources>(
             p2,

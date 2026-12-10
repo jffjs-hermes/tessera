@@ -100,6 +100,7 @@ pub struct DialogData {
 pub fn view(state: &UiState, data: &DialogData) -> Option<DialogView> {
     match state {
         UiState::Play => None,
+        UiState::Targeting(_) => None,
         UiState::Title { selection } => Some(DialogView {
             title: "TESSERA".to_string(),
             lines: TITLE_ITEMS

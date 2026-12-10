@@ -16,12 +16,14 @@ pub mod panel;
 pub mod shell;
 pub mod snapshot;
 pub mod state;
+pub mod targeting;
 
 /// Box-drawing and block glyphs the panels are built from. The rest of the UI
 /// text is plain printable ASCII, which the atlas carries for every letter,
-/// digit and punctuation mark the readouts use.
+/// digit and punctuation mark the readouts use. The aim preview's `·` is here
+/// because the world viewport paints it over terrain.
 pub const BOX_CHARS: &[char] = &[
-    '─', '│', '┌', '┐', '└', '┘', '├', '┤', '┬', '┴', '┼', '█', '▓', '░',
+    '─', '│', '┌', '┐', '└', '┘', '├', '┤', '┬', '┴', '┼', '█', '▓', '░', '·',
 ];
 
 /// The fixed glyph charset the UI adds to the tile-derived atlas charset:

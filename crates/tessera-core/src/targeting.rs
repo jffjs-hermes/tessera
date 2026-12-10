@@ -129,6 +129,36 @@ impl RelationPolicy {
     }
 }
 
+/// One aim cell resolved end to end: the native legal entity set (each with the
+/// cell it stands on), the cells the mode's query walks, and the actor's own
+/// cell. Built by [`SimContext::target_preview`]; the UI draws it and nothing
+/// else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetPreview {
+    /// The actor's cell, when it has a `Position`.
+    pub origin: Option<Point>,
+    /// The cells the mode's query returns, in the query's own order.
+    pub cells: Vec<Point>,
+    /// The legal target entities and their cells, in the mode's deterministic
+    /// targeting order.
+    pub legal: Vec<(Entity, Point)>,
+}
+
+impl TargetPreview {
+    /// The legal entities alone, in targeting order.
+    pub fn targets(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.legal.iter().map(|(e, _)| *e)
+    }
+
+    /// The cell a legal entity stands on, if it is in the set.
+    pub fn cell_of(&self, entity: Entity) -> Option<Point> {
+        self.legal
+            .iter()
+            .find(|(e, _)| *e == entity)
+            .map(|(_, p)| *p)
+    }
+}
+
 /// One live entity standing on a cell: the unit every mode enumerates.
 #[derive(Clone, Copy, Debug)]
 struct Occupant {
@@ -265,6 +295,55 @@ impl SimContext {
             }
         }
         Ok(cells)
+    }
+
+    /// One aim cell resolved end to end: the native legal entity set, the cells
+    /// the mode's query walks (a ray for `line`, the footprint for `area`, the
+    /// occupants' own cells for the entity-select modes) and the actor's cell.
+    ///
+    /// A query that fails closed (an out-of-bounds aim, a ray with no aim)
+    /// contributes an empty set, never a fabricated cell: the caller refuses the
+    /// use and draws nothing. This is a read: it dispatches nothing and writes
+    /// no part.
+    pub fn target_preview(
+        &self,
+        actor: Entity,
+        mode: AbilityTarget,
+        at: Option<Point>,
+    ) -> TargetPreview {
+        let origin = self.position(actor).map(|p| Point::new(p.x, p.y));
+        let legal = self
+            .legal_targets(actor, mode, at)
+            .map(|entities| self.with_cells(&entities))
+            .unwrap_or_default();
+        let cells = match mode {
+            AbilityTarget::User => origin.into_iter().collect(),
+            AbilityTarget::Adjacent => legal.iter().map(|(_, p)| *p).collect(),
+            AbilityTarget::Line { range } => self.line_cells(actor, at, range).unwrap_or_default(),
+            AbilityTarget::Area { radius } => self
+                .aim_or_self(actor, at)
+                .ok()
+                .map(|center| self.area_cells(center, radius).unwrap_or_default())
+                .unwrap_or_default(),
+        };
+        TargetPreview {
+            origin,
+            cells,
+            legal,
+        }
+    }
+
+    /// Pair each entity with the cell it stands on, keeping the supplied order
+    /// and dropping an entity without a `Position`.
+    fn with_cells(&self, entities: &[Entity]) -> Vec<(Entity, Point)> {
+        let b = self.broker.read().unwrap_or_else(|p| p.into_inner());
+        entities
+            .iter()
+            .filter_map(|e| {
+                b.typed_part::<Position>(*e, &PartTypeId::new(PART_POSITION))
+                    .map(|p| (*e, Point::new(p.x, p.y)))
+            })
+            .collect()
     }
 
     fn check_reach(&self, reach: u32, kind: &'static str) -> Result<(), TargetError> {
@@ -747,5 +826,77 @@ mod tests {
     fn relation_rejects_unknown_team_payloads() {
         assert!(toml::from_str::<Team>("id = \"knight\"").is_ok());
         assert!(toml::from_str::<Team>("id = \"knight\", side = 2").is_err());
+    }
+
+    #[test]
+    fn a_line_preview_reports_the_ray_and_its_legal_targets() {
+        let mut b = EntityBroker::new();
+        let actor = spawn(&mut b, 1, 2, 10);
+        let body = spawn(&mut b, 3, 2, 10);
+        let ctx = ctx_with(b);
+        let preview = ctx.target_preview(
+            actor,
+            AbilityTarget::Line { range: 4 },
+            Some(Point::new(5, 2)),
+        );
+        // The ray walks east until the occupied cell (which it includes), then
+        // stops: wall at x = 6 is never traversed.
+        assert_eq!(preview.cells, vec![Point::new(2, 2), Point::new(3, 2),]);
+        assert_eq!(preview.legal, vec![(body, Point::new(3, 2))]);
+        assert_eq!(preview.origin, Some(Point::new(1, 2)));
+    }
+
+    #[test]
+    fn an_area_preview_covers_the_aim_footprint_even_across_walls() {
+        let mut b = EntityBroker::new();
+        let actor = spawn(&mut b, 1, 2, 10);
+        let beside = spawn(&mut b, 4, 2, 10);
+        let ctx = ctx_with(b);
+        let preview = ctx.target_preview(
+            actor,
+            AbilityTarget::Area { radius: 1 },
+            Some(Point::new(4, 2)),
+        );
+        assert_eq!(
+            preview.cells,
+            vec![
+                Point::new(3, 1),
+                Point::new(4, 1),
+                Point::new(5, 1),
+                Point::new(3, 2),
+                Point::new(4, 2),
+                Point::new(5, 2),
+                Point::new(3, 3),
+                Point::new(4, 3),
+                Point::new(5, 3),
+            ]
+        );
+        assert_eq!(preview.legal, vec![(beside, Point::new(4, 2))]);
+    }
+
+    #[test]
+    fn a_preview_that_fails_closed_is_empty_not_fabricated() {
+        let mut b = EntityBroker::new();
+        let actor = spawn(&mut b, 1, 2, 10);
+        spawn(&mut b, 2, 2, 10);
+        let ctx = ctx_with(b);
+        // A ray needs an aim cell, and an out-of-bounds area aim is an error:
+        // both contribute nothing to draw and nothing to target.
+        let no_aim = ctx.target_preview(actor, AbilityTarget::Line { range: 3 }, None);
+        assert!(no_aim.cells.is_empty() && no_aim.legal.is_empty());
+        let outside = ctx.target_preview(
+            actor,
+            AbilityTarget::Area { radius: 1 },
+            Some(Point::new(99, 99)),
+        );
+        assert!(outside.cells.is_empty() && outside.legal.is_empty());
+        // The entity-select modes name the occupied cells instead of a ray.
+        let adjacent = ctx.target_preview(actor, AbilityTarget::Adjacent, None);
+        assert_eq!(adjacent.cells, vec![Point::new(2, 2)]);
+        assert_eq!(adjacent.legal.len(), 1);
+        let user = ctx.target_preview(actor, AbilityTarget::User, None);
+        assert_eq!(user.cells, vec![Point::new(1, 2)]);
+        assert_eq!(user.targets().collect::<Vec<_>>(), vec![actor]);
+        assert_eq!(user.cell_of(actor), Some(Point::new(1, 2)));
     }
 }

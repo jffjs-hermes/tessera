@@ -184,11 +184,16 @@ pub enum TurnAction {
     /// declarative resolution is native (`tessera-core` effect runtime); an
     /// actor with no granted ability cancels the turn without charge.
     UseAbility { target: Entity },
-    /// Use the actor's `Abilities.list[index]` on `target` (cost 1×). The
-    /// policy names the ability; native resolves the index against the granted
-    /// list and enforces the resource/legality invariants. An out-of-range
-    /// index cancels without charge.
-    UseAbilityNamed { index: u16, target: Entity },
+    /// Use the actor's `Abilities.list[index]` on `target` (cost 1×), aiming at
+    /// `at` for the ranged modes. The policy names the ability; native resolves
+    /// the index against the granted list and enforces the resource/legality
+    /// invariants. An out-of-range index cancels without charge, and so does a
+    /// use whose aim cell leaves the legal set empty.
+    UseAbilityNamed {
+        index: u16,
+        target: Entity,
+        at: Option<Point>,
+    },
     /// A caller-defined action with an explicit integer cost multiple (e.g. 2
     /// for a slow weapon). No event is dispatched; used for debt-boundary
     /// tests and future cost-carrying content.
@@ -550,7 +555,7 @@ impl Scheduler {
                         None => true,
                     }
                 }
-                TurnAction::UseAbilityNamed { index, target } => {
+                TurnAction::UseAbilityNamed { index, target, at } => {
                     // The policy named a slot in the granted list; the list is
                     // authoritative and an out-of-range index cancels without
                     // charge (never a guess at another ability).
@@ -566,7 +571,7 @@ impl Scheduler {
                                 user: actor,
                                 ability: id,
                                 target,
-                                at: None,
+                                at,
                             })?,
                             EventOutcome::Cancelled { .. }
                         ),

@@ -70,6 +70,9 @@ pub struct AbilitySlot {
     pub name: String,
     /// Targeting mode: `user`, `adjacent`, `line <n>` or `area <n>`.
     pub mode: String,
+    /// The same mode as the native declaration, for the input layer (which
+    /// needs the mode, not its label, to open a targeting cursor).
+    pub target: AbilityTarget,
     /// Resource readout: `3/3 ch`, `cd 12`, or `-` when no pool exists.
     pub state: String,
     /// Whether a use is legal right now (a charge available, no live cooldown).
@@ -214,7 +217,7 @@ fn ability_slots(
         .iter()
         .enumerate()
         .map(|(index, id)| {
-            let (name, mode) = declaration(&library, id);
+            let (name, target) = declaration(&library, id);
             let (state, ready) = match resources.and_then(|r| r.state(id)) {
                 Some(pool) => {
                     let charges = projected_charges(pool, now);
@@ -235,7 +238,8 @@ fn ability_slots(
                 index,
                 id: id.clone(),
                 name,
-                mode,
+                mode: mode_label(&target),
+                target,
                 state,
                 ready,
             }
@@ -254,16 +258,16 @@ fn projected_charges(pool: &ResourceState, now: i64) -> i64 {
 }
 
 /// An ability's display name and targeting mode from its declaration.
-fn declaration(library: &BlueprintLibrary, id: &str) -> (String, String) {
+fn declaration(library: &BlueprintLibrary, id: &str) -> (String, AbilityTarget) {
     let Some(blueprint) = library.get(id) else {
-        return (id.to_string(), "?".to_string());
+        return (id.to_string(), AbilityTarget::User);
     };
     let Some(config) = blueprint.part(PART_ABILITY) else {
-        return (id.to_string(), "?".to_string());
+        return (id.to_string(), AbilityTarget::User);
     };
     match config.clone().try_into::<Ability>() {
-        Ok(ability) => (ability.name, mode_label(&ability.target)),
-        Err(_) => (id.to_string(), "?".to_string()),
+        Ok(ability) => (ability.name, ability.target),
+        Err(_) => (id.to_string(), AbilityTarget::User),
     }
 }
 
@@ -318,7 +322,7 @@ mod tests {
         let library = BlueprintLibrary::new();
         assert_eq!(
             declaration(&library, "Ability_Missing"),
-            ("Ability_Missing".to_string(), "?".to_string())
+            ("Ability_Missing".to_string(), AbilityTarget::User)
         );
     }
 }

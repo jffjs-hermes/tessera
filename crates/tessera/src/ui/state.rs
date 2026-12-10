@@ -14,6 +14,11 @@
 use crate::devtools::console::ConsoleCommand;
 use crate::sim::PlayerAction;
 
+use super::targeting::{self, TargetStep, Targeting};
+use tessera_core::events::Point;
+use tessera_core::kinds::AbilityTarget;
+use tessera_core::targeting::TargetPreview;
+
 /// The title screen's menu items, in order.
 pub const TITLE_ITEMS: [&str; 3] = ["New Game", "Continue", "Quit"];
 /// The pause menu's items, in order.
@@ -84,9 +89,16 @@ impl Dialog {
 /// paths never construct one at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiState {
-    Title { selection: usize },
+    Title {
+        selection: usize,
+    },
     Play,
-    Pause { selection: usize },
+    /// An ability slot is waiting for a target: the aim cursor is open and
+    /// movement keys steer it instead of the player.
+    Targeting(Targeting),
+    Pause {
+        selection: usize,
+    },
     Dialog(Dialog),
 }
 
@@ -183,6 +195,15 @@ pub struct StepCtx {
     pub pack: Vec<String>,
     /// Save names, newest first (the continue list's rows).
     pub saves: Vec<String>,
+    /// The acting player entity: the target of a `user`-mode use.
+    pub actor: Option<hecs::Entity>,
+    /// The player's cell, where an aim cursor opens.
+    pub origin: Option<Point>,
+    /// Declared target mode per granted ability slot, in slot order (the
+    /// ability bar's digits index this list).
+    pub modes: Vec<AbilityTarget>,
+    /// The native preview of the open aim cursor (empty while none is open).
+    pub preview: TargetPreview,
 }
 
 impl StepCtx {
@@ -229,7 +250,8 @@ impl Step {
 pub fn step(state: &UiState, key: UiKey, ctx: &StepCtx) -> Step {
     match state {
         UiState::Title { selection } => title_step(*selection, key, ctx),
-        UiState::Play => play_step(key),
+        UiState::Play => play_step(key, ctx),
+        UiState::Targeting(targeting) => targeting_step(targeting, key, ctx),
         UiState::Pause { selection } => pause_step(*selection, key),
         UiState::Dialog(dialog) => dialog_step(dialog, key, ctx),
     }
@@ -257,7 +279,7 @@ fn title_step(selection: usize, key: UiKey, ctx: &StepCtx) -> Step {
     }
 }
 
-fn play_step(key: UiKey) -> Step {
+fn play_step(key: UiKey, ctx: &StepCtx) -> Step {
     match key {
         UiKey::Cancel => Step::keep(UiState::Pause { selection: 0 }),
         UiKey::OpenInventory => Step::keep(UiState::Dialog(Dialog::new(
@@ -272,9 +294,47 @@ fn play_step(key: UiKey) -> Step {
         UiKey::Wait => Step::new(UiState::Play, vec![UiEffect::Player(PlayerAction::Wait)]),
         UiKey::Zap => Step::new(UiState::Play, vec![UiEffect::Player(PlayerAction::Zap)]),
         UiKey::Bash => Step::new(UiState::Play, vec![UiEffect::Player(PlayerAction::Bash)]),
-        // A digit is the ability bar's, which is a later increment; opening the
-        // panels has no other binding while playing.
-        UiKey::Confirm | UiKey::Unequip | UiKey::Digit(_) => Step::keep(UiState::Play),
+        UiKey::Digit(n) => use_slot(ctx, n),
+        UiKey::Confirm | UiKey::Unequip => Step::keep(UiState::Play),
+    }
+}
+
+/// A bar digit: fire a `user`-mode slot straight away, otherwise open the
+/// targeting cursor for that slot. A digit past the last granted slot, or a
+/// bar the caller could not resolve, does nothing.
+fn use_slot(ctx: &StepCtx, digit: u8) -> Step {
+    let slot = digit.saturating_sub(1) as usize;
+    let (Some(mode), Some(actor)) = (ctx.modes.get(slot).copied(), ctx.actor) else {
+        return Step::keep(UiState::Play);
+    };
+    if mode == AbilityTarget::User {
+        return Step::new(
+            UiState::Play,
+            vec![UiEffect::Player(PlayerAction::UseAbility {
+                index: slot as u16,
+                target: actor,
+                at: None,
+            })],
+        );
+    }
+    let origin = ctx.origin.unwrap_or(Point::new(0, 0));
+    Step::keep(UiState::Targeting(Targeting::new(slot, mode, origin)))
+}
+
+/// One key while a targeting cursor is open: the native preview decides
+/// whether a confirm has a legal entity, and Esc leaves without a use.
+fn targeting_step(targeting: &Targeting, key: UiKey, ctx: &StepCtx) -> Step {
+    match targeting::step(targeting, key, &ctx.preview) {
+        TargetStep::Keep(next) => Step::keep(UiState::Targeting(next)),
+        TargetStep::Cancel => Step::keep(UiState::Play),
+        TargetStep::Submit { index, target, at } => Step::new(
+            UiState::Play,
+            vec![UiEffect::Player(PlayerAction::UseAbility {
+                index,
+                target,
+                at,
+            })],
+        ),
     }
 }
 
@@ -577,6 +637,7 @@ mod tests {
             equipped: vec!["main_hand".to_string()],
             pack: vec!["Item_Longsword".to_string(), "Item_Shield".to_string()],
             saves: vec!["quick".to_string()],
+            ..StepCtx::default()
         }
     }
 
@@ -820,5 +881,84 @@ mod tests {
         let step = walk(&opened.state, &[UiKey::Confirm, UiKey::Unequip], &c);
         assert!(step.effects.is_empty(), "nothing to equip or unequip");
         assert_eq!(step.state, opened.state);
+    }
+
+    fn actor() -> hecs::Entity {
+        // hecs packs the generation in the high half; a live-shaped id needs a
+        // non-zero generation.
+        hecs::Entity::from_bits((1u64 << 32) | 9).expect("entity bits")
+    }
+
+    fn bar_ctx() -> StepCtx {
+        StepCtx {
+            actor: Some(actor()),
+            origin: Some(Point::new(4, 4)),
+            modes: vec![
+                AbilityTarget::User,
+                AbilityTarget::Adjacent,
+                AbilityTarget::Line { range: 5 },
+            ],
+            ..StepCtx::default()
+        }
+    }
+
+    #[test]
+    fn a_digit_fires_a_user_mode_slot_immediately() {
+        let step = run(&UiState::Play, UiKey::Digit(1), &bar_ctx());
+        assert_eq!(
+            step.effects,
+            vec![UiEffect::Player(PlayerAction::UseAbility {
+                index: 0,
+                target: actor(),
+                at: None,
+            })],
+            "a self-targeted slot spends its turn at once"
+        );
+        assert_eq!(step.state, UiState::Play);
+    }
+
+    #[test]
+    fn a_digit_opens_the_aim_cursor_for_the_targeted_modes() {
+        let c = bar_ctx();
+        let step = run(&UiState::Play, UiKey::Digit(2), &c);
+        assert_eq!(
+            step.state,
+            UiState::Targeting(Targeting::new(1, AbilityTarget::Adjacent, Point::new(4, 4)))
+        );
+        assert!(step.effects.is_empty(), "opening the cursor spends nothing");
+        let step = run(&UiState::Play, UiKey::Digit(3), &c);
+        assert!(matches!(step.state, UiState::Targeting(_)));
+        // A digit past the last granted slot is ignored.
+        let step = run(&UiState::Play, UiKey::Digit(7), &c);
+        assert_eq!(step.state, UiState::Play);
+        assert!(step.effects.is_empty());
+    }
+
+    #[test]
+    fn a_targeting_cursor_captures_movement_and_esc_leaves_it_for_free() {
+        let c = bar_ctx();
+        let open = run(&UiState::Play, UiKey::Digit(3), &c);
+        assert!(open.state.captures_input());
+        let UiState::Targeting(_targeting) = open.state else {
+            panic!("a ranged slot opens the cursor");
+        };
+        let step = run(&open.state, UiKey::Move(1, 0), &c);
+        let UiState::Targeting(moved) = step.state else {
+            panic!("the cursor stays open");
+        };
+        assert_eq!(moved.cursor, Point::new(5, 4), "the aim cell moved");
+        assert!(step.effects.is_empty(), "steering the cursor is free");
+        let step = run(&step.state, UiKey::Cancel, &c);
+        assert_eq!(step.state, UiState::Play);
+        assert!(step.effects.is_empty(), "Esc submits no use and no turn");
+    }
+
+    #[test]
+    fn a_confirm_on_an_empty_legal_set_submits_nothing() {
+        let c = bar_ctx();
+        let open = run(&UiState::Play, UiKey::Digit(2), &c);
+        let step = run(&open.state, UiKey::Confirm, &c);
+        assert!(step.effects.is_empty(), "no legal target, no use");
+        assert!(matches!(step.state, UiState::Targeting(_)));
     }
 }

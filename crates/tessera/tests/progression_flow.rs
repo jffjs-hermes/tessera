@@ -239,9 +239,17 @@ fn rank_purchase_enforces_ladder_cap_and_balance() {
     };
     let mut b = broker.write().unwrap_or_else(|p| p.into_inner());
     let player = spawn_at(&world, &mut b, "Player", 2, 2);
-    // A fresh build: no ranks, a full budget.
+    // A fresh build: no ranks, a full budget, and none of the rank-granted
+    // abilities yet (the demo kit ships some of them already, and the grant
+    // path only stamps what the owner does not carry).
     b.insert_part(player, PART_SKILLS, Box::new(Skills::default()))
         .expect("reset skills");
+    b.insert_part(
+        player,
+        tessera_core::effects::PART_ABILITIES,
+        Box::new(tessera_core::effects::Abilities { list: Vec::new() }),
+    )
+    .expect("reset abilities");
     b.insert_part(
         player,
         PART_PROGRESSION,
