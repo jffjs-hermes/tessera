@@ -15,6 +15,7 @@
 mod devtools;
 mod scripting;
 mod sim;
+mod ui;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -42,8 +43,6 @@ use winit::window::{Window, WindowId};
 
 use crate::scripting::ScriptBridge;
 
-const GRID_W: u32 = 80;
-const GRID_H: u32 = 50;
 /// The `[Player]` blueprint id in `data/base/blueprints/creatures.toml`.
 const PLAYER_BLUEPRINT: &str = "Player";
 
@@ -64,6 +63,9 @@ struct Args {
     frames: Option<u32>,
     /// Run this many scripted actions headlessly, print final map + log, exit 0.
     headless: Option<u32>,
+    /// Print one composed screen frame as text, after this many wait actions,
+    /// and exit (`--ui-frame [n]`, default 1).
+    ui_frame: Option<u32>,
     /// Save directory for `save`/`load` console commands and `--load`
     /// (`--save-dir <dir>`, default `./saves`).
     save_dir: PathBuf,
@@ -91,6 +93,7 @@ fn parse_args() -> Result<Args> {
     let mut zone = None;
     let mut frames = None;
     let mut headless = None;
+    let mut ui_frame = None;
     let mut save_dir = PathBuf::from("saves");
     let mut load = None;
     let mut exec = Vec::new();
@@ -116,6 +119,9 @@ fn parse_args() -> Result<Args> {
             "--headless" => {
                 headless = Some(it.next().context("--headless needs a number")?.parse()?)
             }
+            "--ui-frame" => {
+                ui_frame = Some(it.next().context("--ui-frame needs a number")?.parse()?)
+            }
             "--sim" => {
                 sim = Some(
                     it.next()
@@ -136,6 +142,8 @@ fn parse_args() -> Result<Args> {
                      E = Zap (Attack toward the last faced direction), X = Bash (use the first\n\
                      granted ability on the reference enemy), Esc to quit.\n\
                      `--headless <n>`: run n scripted actions with no window, print final map + event log, exit 0.\n\
+                     `--ui-frame <n>`: run n waits, print the composed screen frame\n\
+                     (world viewport + bottom HUD panel + right message log) as text, exit 0.\n\
                      The headless script includes one Bash step, so the event log shows the\n\
                      declarative ability path in order: UseAbility -> TakeDamage(blunt) -> ApplyStatus.\n\
                      The stats pipeline also logs EVENT RecomputeDerived: once per stat-ful entity\n\
@@ -163,6 +171,7 @@ fn parse_args() -> Result<Args> {
         zone,
         frames,
         headless,
+        ui_frame,
         save_dir,
         load,
         exec,
@@ -273,6 +282,9 @@ fn load_content(data: &std::path::Path, mods: &std::path::Path) -> Result<Conten
     let tiles = TileRegistry::load(&overlay)?;
     let mut chars = tiles.glyph_chars();
     chars.push('?');
+    // The UI's fixed charset joins the tile-derived glyphs in the same atlas,
+    // so panel text and box drawing always have a bitmap.
+    chars.extend(ui::ui_chars());
     let atlas = Atlas::build(&chars);
     let broker = Arc::new(RwLock::new(EntityBroker::new()));
     let bridge = ScriptBridge::new(broker.clone());
@@ -543,15 +555,20 @@ struct App {
 
 impl App {
     /// Build the draw cells by reading sim + map state only (pure reader). It
-    /// never dispatches events and never mutates sim state.
+    /// never dispatches events and never mutates sim state: the world viewport
+    /// cells keep their coordinates, and the UI shell composes the HUD panel
+    /// and message-log column around them from one owned snapshot.
     fn build_cells(&self) -> Vec<Cell> {
         let targets = self.sim.renderables();
-        sim::build_cells(
+        let world = sim::build_cells_at(
             self.sim.map(),
             &self.content.tiles,
             &self.content.atlas,
             &targets,
-        )
+            (0, 0),
+        );
+        let snapshot = ui::snapshot::build(&self.sim, &self.content.world);
+        ui::shell::compose(&world, &snapshot, &self.content.atlas)
     }
 
     /// Hot reload (script + blueprint + tileset): rebuild the whole content
@@ -588,10 +605,21 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let attrs = Window::default_attributes()
             .with_title("Tessera")
-            .with_inner_size(PhysicalSize::new(GRID_W * 16, GRID_H * 16));
+            .with_inner_size(PhysicalSize::new(
+                ui::layout::SCREEN_W * 16,
+                ui::layout::SCREEN_H * 16,
+            ));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
-        let renderer =
-            Renderer::new(el, window.clone(), (GRID_W, GRID_H), 2).expect("init renderer");
+        // The renderer is sized for the whole screen grid (world viewport plus
+        // the log column and bottom panel); the window keeps its old cell
+        // budget by scaling the frame to fit.
+        let renderer = Renderer::new(
+            el,
+            window.clone(),
+            (ui::layout::SCREEN_W, ui::layout::SCREEN_H),
+            2,
+        )
+        .expect("init renderer");
         self.atlas_dirty = true;
         // Windowed devtools overlay: shares the renderer's Device/Queue/surface
         // format (no eframe, no second surface).
@@ -825,6 +853,35 @@ fn main() -> anyhow::Result<()> {
         .with_context(|| format!("resolving zone for {}", args.data.display()))?;
     for id in zone.missing_tile_ids(&content.tiles) {
         tracing::warn!("zone uses tile id {id:?} with no definition (will draw as '?')");
+    }
+
+    // Headless screen-frame dump: compose the same frame the desktop build
+    // draws — world viewport, HUD panel and message log — and print it as text,
+    // so the layout is inspectable without a window.
+    if let Some(waits) = args.ui_frame {
+        let mut sim = build_sim(&content, zone)?;
+        for _ in 0..waits {
+            sim.submit_action(PlayerAction::Wait)?;
+        }
+        let targets = sim.renderables();
+        let world =
+            sim::build_cells_at(sim.map(), &content.tiles, &content.atlas, &targets, (0, 0));
+        let snap = ui::snapshot::build(&sim, &content.world);
+        let frame = ui::shell::compose(&world, &snap, &content.atlas);
+        let mut rows =
+            vec![vec![' '; ui::layout::SCREEN_W as usize]; ui::layout::SCREEN_H as usize];
+        for cell in &frame {
+            let ch = content.atlas.char_of(cell.glyph).unwrap_or('?');
+            rows[cell.y as usize][cell.x as usize] = ch;
+        }
+        for row in rows {
+            println!("{}", row.into_iter().collect::<String>().trim_end());
+        }
+        println!(
+            "ui-frame hp={} turn={} clock={}",
+            snap.player.hp, snap.player_turns, snap.clock
+        );
+        return Ok(());
     }
 
     // Headless path: no window, no event loop, no winit. Deterministic output.
