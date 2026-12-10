@@ -206,40 +206,180 @@ fn mode_short(mode: &str) -> &str {
     }
 }
 
-/// The message-log column: the tail of the simulation log, wrapped to the
-/// column width and drawn bottom-aligned so the newest line is always the last
+/// How one drawn message-log row relates to the entries it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogRowKind {
+    /// The first row of a log entry.
+    Entry,
+    /// A wrapped continuation of the entry above: indented and dimmed, so it
+    /// never reads as a new entry.
+    Continuation,
+    /// A blank row that visibly separates two adjacent entries.
+    Separator,
+}
+
+/// One drawn message-log row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogRow {
+    pub text: String,
+    pub kind: LogRowKind,
+}
+
+/// Cells a continuation row is indented by.
+const CONT_INDENT: u32 = 2;
+
+/// How many characters of `rest` fit in a `cap`-cell row. Words stay whole when
+/// the window contains a space to break on; a single token longer than the
+/// column still hard-breaks. A break on a space drops that one space.
+fn chunk_len(rest: &[char], cap: usize) -> usize {
+    if rest.len() <= cap {
+        return rest.len();
+    }
+    match rest[..cap].iter().rposition(|c| *c == ' ') {
+        Some(space) if space > 0 => space,
+        _ => cap,
+    }
+}
+
+/// Wrap one entry to `width` cells: the first row uses the full width, every
+/// wrapped continuation is indented by [`CONT_INDENT`] so its rows read as one
+/// entry. Wrapping breaks on a space where it can, so a wrap never splits a
+/// word; control characters (including newlines) become spaces, so a log row
+/// can never leak a non-printable glyph.
+fn wrap_entry(entry: &str, width: u32) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let clean: Vec<char> = entry
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    // A continuation keeps its indent inside the column, so it wraps at
+    // `width - CONT_INDENT`; a column too narrow to indent still wraps.
+    let (indent, cont) = if width > CONT_INDENT {
+        (
+            " ".repeat(CONT_INDENT as usize),
+            (width - CONT_INDENT) as usize,
+        )
+    } else {
+        (String::new(), width as usize)
+    };
+    let mut rows = Vec::new();
+    let mut rest: &[char] = &clean;
+    let mut first = true;
+    while !rest.is_empty() {
+        let cap = if first { width as usize } else { cont };
+        let take = chunk_len(rest, cap);
+        let chunk: String = rest[..take].iter().collect();
+        rows.push(if first {
+            chunk
+        } else {
+            format!("{indent}{chunk}")
+        });
+        // Step past the break space itself: the wrap is the separator.
+        let step = if take < rest.len() && rest[take] == ' ' {
+            take + 1
+        } else {
+            take
+        };
+        rest = &rest[step..];
+        first = false;
+    }
+    if rows.is_empty() {
+        rows.push(String::new());
+    }
+    rows
+}
+
+/// The rows the message log draws: entries wrapped to `width`, each entry's
+/// rows kept together behind a blank separator row, bottom-aligned by the
+/// caller. At most `height` rows are returned.
+///
+/// Newest-entry priority: entries are fitted newest first, and an entry that
+/// does not fit in the remaining height is dropped whole (so the column never
+/// shows half of an older entry above a clipped newer one). When the newest
+/// entry alone is taller than the column, its own tail is kept — the newest
+/// text is what a player is looking for.
+pub fn log_rows(entries: &[String], width: u32, height: u32) -> Vec<LogRow> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    // Collect entry blocks newest first, then reverse at block granularity so
+    // each block's own rows keep their order.
+    let mut blocks: Vec<Vec<LogRow>> = Vec::new();
+    let mut used = 0u32;
+    for entry in entries.iter().rev() {
+        let wrapped = wrap_entry(entry, width);
+        if wrapped.is_empty() {
+            continue;
+        }
+        let block: Vec<LogRow> = wrapped
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| LogRow {
+                text,
+                kind: if i == 0 {
+                    LogRowKind::Entry
+                } else {
+                    LogRowKind::Continuation
+                },
+            })
+            .collect();
+        let separator = u32::from(!blocks.is_empty());
+        if used + block.len() as u32 + separator > height {
+            if blocks.is_empty() {
+                // The newest entry alone overflows: keep its newest rows.
+                let keep = height as usize;
+                let start = block.len() - keep;
+                blocks.push(block[start..].to_vec());
+            }
+            break;
+        }
+        used += block.len() as u32 + separator;
+        blocks.push(block);
+    }
+    let mut out: Vec<LogRow> = Vec::with_capacity(used as usize);
+    for block in blocks.into_iter().rev() {
+        if !out.is_empty() {
+            out.push(LogRow {
+                text: String::new(),
+                kind: LogRowKind::Separator,
+            });
+        }
+        out.extend(block);
+    }
+    out
+}
+
+/// The message-log column: the tail of the simulation log laid out by
+/// [`log_rows`] and drawn bottom-aligned so the newest row is always the last
 /// visible one.
 fn log_cells(snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
     let mut out = panel::panel(LOG_RECT, "LOG", atlas);
     let inner = LOG_RECT.inner();
-    let width = inner.w;
-    if width == 0 || inner.h == 0 {
+    if inner.w == 0 || inner.h == 0 {
         return out;
     }
-    let mut lines: Vec<String> = Vec::new();
-    for line in &snapshot.log_tail {
-        let mut current = String::new();
-        let mut used = 0u32;
-        for ch in line.chars() {
-            let ch = if ch.is_control() { ' ' } else { ch };
-            if used == width {
-                lines.push(std::mem::take(&mut current));
-                used = 0;
-            }
-            current.push(ch);
-            used += 1;
+    let rows = log_rows(&snapshot.log_tail, inner.w, inner.h);
+    // Bottom-aligned: the newest row is always the last visible one.
+    let offset = inner.h - rows.len() as u32;
+    for (row, line) in rows.iter().enumerate() {
+        let (text, fg) = match line.kind {
+            LogRowKind::Entry => (line.text.as_str(), TEXT),
+            LogRowKind::Continuation => (line.text.as_str(), DIM),
+            LogRowKind::Separator => ("", DIM),
+        };
+        if text.is_empty() {
+            continue;
         }
-        lines.push(current);
-    }
-    let visible = inner.h as usize;
-    let start = lines.len().saturating_sub(visible);
-    let shown = &lines[start..];
-    // Bottom-aligned: the newest line is always the last visible row.
-    let offset = (visible - shown.len()) as u32;
-    for (row, line) in shown.iter().enumerate() {
-        let y = inner.y + offset + row as u32;
         out.extend(panel::text_line(
-            inner.x, y, width, line, TEXT, PANEL_BG, atlas,
+            inner.x,
+            inner.y + offset + row as u32,
+            inner.w,
+            text,
+            fg,
+            PANEL_BG,
+            atlas,
         ));
     }
     out
@@ -387,6 +527,87 @@ mod tests {
             22,
         );
         assert!(last.starts_with("EVENT UseAbility"), "log row: {last:?}");
+    }
+
+    #[test]
+    fn the_log_rows_wrap_one_entry_with_indented_continuations() {
+        let entry = "a long message that runs past the column width twice over".to_string();
+        let width = 32;
+        let rows = log_rows(std::slice::from_ref(&entry), width, 8);
+        assert!(rows.len() > 1, "a long entry wraps: {rows:?}");
+        assert_eq!(rows[0].kind, LogRowKind::Entry);
+        assert!(rows[0].text.len() <= width as usize);
+        for row in &rows[1..] {
+            assert_eq!(row.kind, LogRowKind::Continuation);
+            assert!(row.text.starts_with("  "), "continuation is indented");
+            assert!(row.text.chars().count() <= width as usize);
+        }
+        // The wrapped text is the original, word for word: a wrap breaks on a
+        // space and drops it, so nothing is lost or duplicated.
+        let joined: String = rows
+            .iter()
+            .map(|r| r.text.trim_start().to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            joined.split_whitespace().collect::<Vec<_>>(),
+            entry.split_whitespace().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn adjacent_log_entries_are_separated_by_a_blank_row() {
+        let entries = vec!["first entry".to_string(), "second entry".to_string()];
+        let rows = log_rows(&entries, 32, 10);
+        let kinds: Vec<LogRowKind> = rows.iter().map(|r| r.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![LogRowKind::Entry, LogRowKind::Separator, LogRowKind::Entry],
+            "one blank row between two entries: {rows:?}"
+        );
+        assert_eq!(rows[0].text, "first entry");
+        assert_eq!(rows[2].text, "second entry");
+        assert!(rows[1].text.is_empty());
+        // Nothing above or below the run: the caller bottom-aligns it.
+        assert_eq!(rows.len(), 3);
+    }
+
+    #[test]
+    fn the_newest_entry_wins_when_the_column_runs_out_of_room() {
+        let entries: Vec<String> = (0..6).map(|i| format!("entry {i}")).collect();
+        // Room for three rows: the newest entry, a separator, the one before it.
+        let rows = log_rows(&entries, 32, 3);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].text, "entry 4");
+        assert_eq!(rows[1].kind, LogRowKind::Separator);
+        assert_eq!(rows[2].text, "entry 5", "the newest entry is the last row");
+        // The oldest entries are dropped whole, never clipped.
+        assert!(!rows.iter().any(|r| r.text.starts_with("entry 0")));
+        assert!(!rows.iter().any(|r| r.text.starts_with("entry 1")));
+    }
+
+    #[test]
+    fn an_entry_taller_than_the_column_keeps_its_newest_rows() {
+        let entry = "abcdefghijklmnopqrstuvwxyz0123456789".to_string();
+        let rows = log_rows(std::slice::from_ref(&entry), 10, 2);
+        assert_eq!(rows.len(), 2, "never more rows than the column has");
+        // Both kept rows are the entry's own tail, still indented.
+        assert!(rows.iter().all(|r| r.kind == LogRowKind::Continuation));
+        assert_eq!(rows[0].text.trim_start(), "01234567");
+        assert_eq!(rows[1].text.trim_start(), "89");
+    }
+
+    #[test]
+    fn log_rows_are_never_wider_than_the_column_or_control_characters() {
+        let entries = vec!["a\tb".to_string(), "x\ny".to_string(), String::new()];
+        let rows = log_rows(&entries, 32, 10);
+        for row in &rows {
+            assert!(row.text.chars().count() <= 32, "row too wide: {row:?}");
+            assert!(!row.text.chars().any(|c| c.is_control()), "{row:?}");
+        }
+        // A zero-sized column or height draws nothing at all.
+        assert!(log_rows(&entries, 0, 10).is_empty());
+        assert!(log_rows(&entries, 32, 0).is_empty());
     }
 
     #[test]

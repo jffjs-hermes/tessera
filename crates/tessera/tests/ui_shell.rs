@@ -13,7 +13,7 @@ use std::sync::{Arc, RwLock};
 use hecs::Entity;
 use tessera::scripting::ScriptBridge;
 use tessera::sim::{PlayerAction, Sim, build_cells_at};
-use tessera::ui::{layout, shell, snapshot, ui_chars};
+use tessera::ui::{layout, panel, shell, snapshot, ui_chars};
 use tessera_core::ecs::EntityBroker;
 use tessera_core::ecs::Part;
 use tessera_core::effects::{PART_STATUS_EFFECTS, StatusEffects};
@@ -324,4 +324,138 @@ fn the_composed_frame_covers_the_screen_exactly_once() {
         seen[i] = true;
     }
     assert!(seen.iter().all(|s| *s), "a screen cell was never composed");
+}
+
+/// Compose a frame from hand-written log entries, so the message-log layout can
+/// be asserted without driving the simulation.
+fn compose_log(h: &Harness, entries: Vec<String>) -> Vec<Cell> {
+    let snap = snapshot::UiSnapshot {
+        log_tail: entries,
+        ..snapshot::UiSnapshot::default()
+    };
+    shell::compose(&[], &snap, &h.atlas)
+}
+
+/// The log column keeps the approved readable width without stealing from the
+/// world viewport, and the whole screen grid still tiles.
+#[test]
+fn the_log_column_is_wider_but_the_world_viewport_is_unchanged() {
+    assert_eq!(layout::WORLD_W, 80, "the world viewport keeps its 80 cells");
+    assert!(
+        (32..=36).contains(&layout::LOG_W),
+        "log column {} is outside the approved 32-36 band",
+        layout::LOG_W
+    );
+    assert_eq!(layout::LOG_RECT.inner().w, 32, "the log's text width");
+    assert_eq!(layout::SCREEN_W, layout::WORLD_W + layout::LOG_W);
+    assert_eq!(layout::LOG_RECT.x, layout::WORLD_W);
+
+    let h = harness();
+    let frame = compose_frame(&h);
+    // The log panel's border is where the viewport ends, and reaches the screen
+    // edge, so no world cell can leak into the text area.
+    assert_eq!(cell_at(&frame, layout::LOG_X, 0).glyph, h.atlas.slot('┌'));
+    assert_eq!(
+        cell_at(&frame, layout::SCREEN_W - 1, 0).glyph,
+        h.atlas.slot('┐')
+    );
+}
+
+/// Two long adjacent entries wrap into their own row groups with a blank row
+/// between them, and nothing is drawn twice in the log column.
+#[test]
+fn wrapped_log_entries_are_separated_and_never_overlap() {
+    let h = harness();
+    let first = "the goblin screams and throws itself at you across the corridor".to_string();
+    let second = "you strike a glancing blow; the goblin staggers but keeps its feet".to_string();
+    let frame = compose_log(&h, vec![first.clone(), second.clone()]);
+    let inner = layout::LOG_RECT.inner();
+
+    let rows = shell::log_rows(&[first.clone(), second.clone()], inner.w, inner.h);
+    assert!(rows.len() > 2, "both entries wrap: {rows:?}");
+    assert_eq!(rows[0].kind, shell::LogRowKind::Entry);
+    assert!(
+        rows.iter().any(|r| r.kind == shell::LogRowKind::Separator),
+        "adjacent entries are separated: {rows:?}"
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.kind == shell::LogRowKind::Entry)
+            .count(),
+        2,
+        "one first row per entry"
+    );
+
+    let top = inner.y + inner.h - rows.len() as u32;
+    let mut blank_rows = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let y = top + i as u32;
+        let drawn = read_text(&frame, &h.atlas, inner.x, y, inner.w);
+        match row.kind {
+            shell::LogRowKind::Separator => {
+                assert_eq!(drawn.trim(), "", "separator row is blank");
+                blank_rows.push(y);
+            }
+            shell::LogRowKind::Entry => {
+                assert_eq!(drawn, format!("{:<32}", row.text));
+            }
+            shell::LogRowKind::Continuation => {
+                assert!(
+                    drawn.starts_with("  "),
+                    "continuation is indented: {drawn:?}"
+                );
+                // Dimmed, so a wrapped tail never reads as a fresh entry.
+                assert_eq!(cell_at(&frame, inner.x + 2, y).fg, panel::DIM);
+            }
+        }
+    }
+    assert_eq!(
+        blank_rows.len(),
+        1,
+        "exactly one boundary between the entries"
+    );
+    // The separator sits between the two entries, not at either end.
+    assert!(blank_rows[0] > top && blank_rows[0] < top + rows.len() as u32 - 1);
+
+    // The world's terrain glyph never appears inside the log's text area.
+    let terrain = h.atlas.slot('.');
+    for y in inner.y..inner.y + inner.h {
+        for x in inner.x..inner.x + inner.w {
+            assert_ne!(cell_at(&frame, x, y).glyph, terrain, "log cell ({x},{y})");
+        }
+    }
+}
+
+/// A full column keeps the newest entries and drops older ones whole, so the
+/// newest message is always the last drawn row.
+#[test]
+fn the_newest_log_entry_stays_visible_when_the_column_fills_up() {
+    let h = harness();
+    let entries: Vec<String> = (0..40)
+        .map(|i| format!("entry-{i:02} alpha bravo charlie delta echo foxtrot"))
+        .collect();
+    let frame = compose_log(&h, entries.clone());
+    let inner = layout::LOG_RECT.inner();
+
+    let rows = shell::log_rows(&entries, inner.w, inner.h);
+    assert!(
+        rows.len() <= inner.h as usize,
+        "never more rows than the column has: {} > {}",
+        rows.len(),
+        inner.h
+    );
+    let drawn: Vec<String> = (0..inner.h)
+        .map(|row| read_text(&frame, &h.atlas, inner.x, inner.y + row, inner.w))
+        .collect();
+    let newest_row = drawn.last().expect("a row").clone();
+    assert!(
+        newest_row.contains("foxtrot"),
+        "the newest entry occupies the last row: {newest_row:?}"
+    );
+    let all = drawn.join("\n");
+    assert!(all.contains("entry-39"), "newest entry drawn: {all}");
+    assert!(
+        !all.contains("entry-00"),
+        "the oldest entry is dropped whole"
+    );
 }

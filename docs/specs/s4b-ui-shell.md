@@ -71,7 +71,7 @@ Runtime-verified, not trusted from status:
 | # | Question | Decision |
 |---|---|---|
 | D1 | How is game UI drawn? | As cells in the same instanced-cell pipeline: an extended screen grid, world viewport inset, panels composed as `Cell`s. No second render pass, no new crate, no egui. *(decided — roadmap non-negotiable)* |
-| D2 | Where do HUD, log, bar, dialogs sit? | A single `ui::layout::Layout` constant block: world viewport 80×50 at offset (0,0); bottom panel 6 rows (HUD stats + ability bar); right column 24 wide (message log); dialogs centered over the world region. Constants are the placement knob; owner confirms or re-tunes after the demo. *(default fixed, placement owner-open)* |
+| D2 | Where do HUD, log, bar, dialogs sit? | A single `ui::layout::Layout` constant block: world viewport 80×50 at offset (0,0); bottom panel 6 rows (HUD stats + ability bar); right column 34 wide (32-cell message log); dialogs centered over the world region. Constants are the placement knob; owner confirms or re-tunes after the demo. *(default fixed, placement owner-open)* |
 | D3 | Where does the UI code live? | New module `crates/tessera/src/ui/` in the binary crate. `tessera-ui` stays a deferred crate per m7 §7 ("split when a second consumer justifies it"). |
 | D4 | How does UI read sim state? | One owned `UiSnapshot` per redraw, built under the broker read lock exactly like `inspector::build_snapshot`, lock dropped before any cell composition. UI never holds the lock while drawing and never writes. |
 | D5 | What does the message log show? | The tail of the existing `Sim::log()` event lines, rendered verbatim (wrapped/truncated to the column). No new message vocabulary in S4b; humanized wording is later tuning, not scope. |
@@ -127,10 +127,10 @@ defense, speed), the player-turn clock, and a pending-wind-up indicator. |
 ### 2.3 The layout (D2)
 
 ```
-SCREEN_W = 104, SCREEN_H = 56            (constants in ui::layout)
+SCREEN_W = 114, SCREEN_H = 56            (constants in ui::layout)
 +0..79, 0..49   world viewport (zone inset at (0,0))
-+80..103, 0..49 message log column (24 wide, always visible)
-+0..103, 50..55 bottom panel:
++80..113, 0..49 message log column (34 wide, 32-cell text, always visible)
++0..113, 50..55 bottom panel:
                  rows 50–51: HUD — hp bar + "HP 36/99", status chips
                              (id×stacks, remaining GT), "Lv 3  Acc 4 Dodge 8
                              Def 21 Spd 106", "turn N", wind-up indicator

@@ -250,6 +250,47 @@ fn menus_capture_input_and_esc_unwinds_the_state() {
     assert_eq!(play, UiState::Play);
 }
 
+/// Selecting the pause menu's Quit row leaves the process through the same
+/// effect the title screen's Quit/Esc emit, and spends no turn doing it.
+#[test]
+fn the_pause_menu_quit_row_emits_one_quit_and_no_turn() {
+    let h = Harness::new("pause-quit");
+    let turns = h.sim.player_turns_public();
+    let mut ui = UiState::Pause { selection: 0 };
+
+    // Walk the pause cursor down to its last row: the Quit item.
+    for _ in 1..state::PAUSE_ITEMS.len() {
+        let effects = advance(&mut ui, UiKey::Move(0, 1), &h);
+        assert!(
+            effects.is_empty(),
+            "moving the pause cursor submits nothing"
+        );
+    }
+    let UiState::Pause { selection } = ui else {
+        panic!("the pause menu stays open while the cursor moves");
+    };
+    assert_eq!(selection, state::PAUSE_ITEMS.len() - 1);
+    assert_eq!(state::PAUSE_ITEMS[selection], "Quit");
+
+    let effects = advance(&mut ui, UiKey::Confirm, &h);
+    assert_eq!(
+        effects,
+        vec![UiEffect::Quit],
+        "the Quit row emits exactly one Quit effect"
+    );
+    assert_eq!(
+        h.sim.player_turns_public(),
+        turns,
+        "quitting spends no turn"
+    );
+
+    // The panel only closes back to play on Esc — no hidden quit there.
+    let mut pause = UiState::Pause { selection };
+    let effects = advance(&mut pause, UiKey::Cancel, &h);
+    assert!(effects.is_empty(), "Esc unwinds instead of quitting");
+    assert_eq!(pause, UiState::Play);
+}
+
 /// The pause menu's Save item writes `quick.tess` through the console seam and
 /// the continue list then offers it; temp/backup files are never listed.
 #[test]
