@@ -1,0 +1,327 @@
+//! Headless tests for the native screen shell: the read-only snapshot the panels
+//! project from, and the composed frame the renderer uploads.
+//!
+//! Everything here runs without a window. The sim is the shipped demo pack
+//! (player + goblin, scripts loaded), so the assertions are about the real read
+//! seams — HP and the derived stats from their parts, status chips from the
+//! status store, the event-log tail, the player-turn clock — and about the
+//! frame the desktop build actually draws, including where entities land.
+
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use hecs::Entity;
+use tessera::scripting::ScriptBridge;
+use tessera::sim::{PlayerAction, Sim, build_cells_at};
+use tessera::ui::{layout, shell, snapshot, ui_chars};
+use tessera_core::ecs::EntityBroker;
+use tessera_core::ecs::Part;
+use tessera_core::effects::{PART_STATUS_EFFECTS, StatusEffects};
+use tessera_core::events::{PART_POSITION, Point, Position};
+use tessera_core::kinds::Stacking;
+use tessera_core::tiles::{TileRegistry, TileVisual};
+use tessera_core::vfs::{DirVfs, Vfs};
+use tessera_core::world::{RenderTile, World};
+use tessera_core::zone::Zone;
+use tessera_render::Cell;
+use tessera_render::atlas::Atlas;
+
+const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/base");
+
+struct Harness {
+    sim: Sim,
+    world: Arc<World>,
+    broker: Arc<RwLock<EntityBroker>>,
+    tiles: TileRegistry,
+    atlas: Atlas,
+}
+
+/// Build the world exactly as the binary does: register engine parts, load the
+/// shipped scripts, sync schemas, load the blueprints.
+fn build_world(vfs: &DirVfs, bridge: &ScriptBridge) -> World {
+    let mut world = World::new();
+    world
+        .register_component::<RenderTile>("Render")
+        .expect("register Render");
+    world
+        .register_part::<Position>(PART_POSITION)
+        .expect("register Position");
+    world
+        .register_part::<tessera_core::turns::ActorEnergy>(tessera_core::turns::PART_ENERGY)
+        .expect("register ActorEnergy");
+    world
+        .register_part::<tessera_core::events::Health>(tessera_core::events::PART_HEALTH)
+        .expect("register Health");
+    for path in vfs.list("scripts").expect("list scripts") {
+        if path.ends_with(".luau") {
+            let src = vfs.read_to_string(&path).expect("read script");
+            bridge.load(&path, &path, &src).expect("load script");
+        }
+    }
+    bridge.sync_schemas(&mut world).expect("sync schemas");
+    world.load(vfs).expect("load blueprints");
+    world
+}
+
+fn demo_zone(width: usize, height: usize) -> Zone {
+    let mut cells = vec!["terrain.floor".to_string(); width * height];
+    for y in 0..height {
+        for x in 0..width {
+            if x == 0 || y == 0 || x == width - 1 || y == height - 1 {
+                cells[y * width + x] = "terrain.wall".to_string();
+            }
+        }
+    }
+    Zone::from_cells("test", width, height, Point::new(1, 1), cells)
+}
+
+fn spawn_actor(world: &World, broker: &mut EntityBroker, bp: &str, x: i32, y: i32) -> Entity {
+    let e = world.spawn_blueprint(bp, broker).expect("spawn blueprint");
+    broker
+        .insert_part(
+            e,
+            PART_POSITION,
+            Box::new(Position { x, y }) as Box<dyn Part>,
+        )
+        .unwrap();
+    e
+}
+
+/// The shipped pack with a player at (1,1) and a goblin at (3,1), the same
+/// layout the other draw tests use.
+fn harness() -> Harness {
+    let vfs = DirVfs::new(PathBuf::from(DATA));
+    let broker: Arc<RwLock<EntityBroker>> = Arc::new(RwLock::new(EntityBroker::new()));
+    let bridge = ScriptBridge::new(broker.clone());
+    let world = Arc::new(build_world(&vfs, &bridge));
+    bridge.set_world(world.clone());
+
+    let (player, goblin) = {
+        let mut b = broker.write().unwrap();
+        let player = spawn_actor(&world, &mut b, "Player", 1, 1);
+        let goblin = spawn_actor(&world, &mut b, "Goblin", 3, 1);
+        (player, goblin)
+    };
+    let world_state = {
+        let mut b = broker.write().unwrap();
+        b.spawn()
+    };
+    bridge.set_world_state_entity(world_state);
+
+    let sim = Sim::from_shared(
+        broker.clone(),
+        Some(bridge),
+        demo_zone(layout::WORLD_W as usize, layout::WORLD_H as usize),
+        player,
+        Some(goblin),
+    );
+    let tiles = TileRegistry::load(&vfs).expect("load tiles");
+    let mut chars = tiles.glyph_chars();
+    chars.push('?');
+    chars.extend(ui_chars());
+    let atlas = Atlas::build(&chars);
+    Harness {
+        sim,
+        world,
+        broker,
+        tiles,
+        atlas,
+    }
+}
+
+fn compose_frame(h: &Harness) -> Vec<Cell> {
+    let targets = h.sim.renderables();
+    let world = build_cells_at(h.sim.map(), &h.tiles, &h.atlas, &targets, (0, 0));
+    let snap = snapshot::build(&h.sim, &h.world);
+    shell::compose(&world, &snap, &h.atlas)
+}
+
+fn cell_at(frame: &[Cell], x: u32, y: u32) -> &Cell {
+    frame
+        .iter()
+        .find(|c| c.x == x && c.y == y)
+        .expect("every screen cell is drawn")
+}
+
+fn read_text(frame: &[Cell], atlas: &Atlas, x: u32, y: u32, len: u32) -> String {
+    (x..x + len)
+        .map(|cx| {
+            let glyph = cell_at(frame, cx, y).glyph;
+            (0x20u8..=0x7e)
+                .map(|b| b as char)
+                .chain(tessera::ui::BOX_CHARS.iter().copied())
+                .find(|ch| atlas.slot(*ch) == glyph)
+                .unwrap_or('?')
+        })
+        .collect()
+}
+
+#[test]
+fn the_snapshot_projects_the_player_parts() {
+    let h = harness();
+    let snap = snapshot::build(&h.sim, &h.world);
+    assert_eq!(sim_hp(&h), snap.player.hp as i32);
+    assert!(snap.player.max_hp > 0, "max_hp must come from the cache");
+    assert_eq!(snap.player.max_hp, snap.player.derived("max_hp"));
+    assert_eq!(snap.player.level, 1);
+    assert_eq!((snap.player.x, snap.player.y), (1, 1));
+    // The six computed stats are all projected, in canonical order.
+    let keys: Vec<&str> = snap.player.derived.iter().map(|(k, _)| *k).collect();
+    assert_eq!(
+        keys,
+        vec!["max_hp", "accuracy", "dodge", "ac", "defense", "speed"]
+    );
+    assert!(snap.player.derived("speed") > 0, "speed is computed");
+    // A pristine session has no statuses, no wind-up and an empty turn clock.
+    assert!(snap.statuses.is_empty());
+    assert!(snap.windup.is_none());
+    assert_eq!(snap.player_turns, 0);
+    assert_eq!(snap.clock, h.sim.ticks());
+}
+
+fn sim_hp(h: &Harness) -> i32 {
+    h.sim.player_health()
+}
+
+#[test]
+fn the_snapshot_tracks_the_log_tail_and_the_turn_clock() {
+    let mut h = harness();
+    h.sim.submit_action(PlayerAction::Wait).expect("wait");
+    let snap = snapshot::build(&h.sim, &h.world);
+    assert_eq!(snap.player_turns, 1);
+    assert!(!snap.log_tail.is_empty(), "an action writes log lines");
+    assert!(snap.log_tail.len() <= snapshot::LOG_TAIL);
+    // The tail is exactly the end of the live log, oldest first.
+    let log = h.sim.log();
+    let tail = &log[log.len() - snap.log_tail.len()..];
+    assert_eq!(snap.log_tail, tail.to_vec());
+    assert_eq!(snap.clock, h.sim.ticks());
+}
+
+#[test]
+fn the_snapshot_projects_live_status_chips() {
+    let h = harness();
+    let mut effects = StatusEffects::new();
+    effects.apply_counting(
+        "Status_Staggered",
+        12,
+        Stacking::Stack,
+        &[],
+        Default::default(),
+        3,
+        0,
+    );
+    {
+        let mut broker = h.broker.write().unwrap();
+        broker
+            .insert_part(
+                h.sim.player_entity(),
+                PART_STATUS_EFFECTS.to_string(),
+                Box::new(effects),
+            )
+            .expect("write StatusEffects");
+    }
+    let snap = snapshot::build(&h.sim, &h.world);
+    assert_eq!(snap.statuses.len(), 1);
+    let chip = &snap.statuses[0];
+    assert_eq!(chip.id, "Status_Staggered");
+    assert_eq!(chip.stacks, 1);
+    assert_eq!(chip.remaining, 12);
+    // Reading the snapshot never mutates the store.
+    let store = h
+        .broker
+        .read()
+        .unwrap()
+        .typed_part::<StatusEffects>(
+            h.sim.player_entity(),
+            &PART_STATUS_EFFECTS.to_string().into(),
+        )
+        .cloned()
+        .expect("status store");
+    let again = snapshot::build(&h.sim, &h.world);
+    assert_eq!(again.statuses, snap.statuses);
+    assert_eq!(store.stacks("Status_Staggered"), 1);
+}
+
+#[test]
+fn reading_the_snapshot_does_not_advance_the_clock_or_the_pools() {
+    let h = harness();
+    let before = (h.sim.ticks(), h.sim.player_turns_public(), sim_hp(&h));
+    for _ in 0..3 {
+        let _ = snapshot::build(&h.sim, &h.world);
+    }
+    let after = (h.sim.ticks(), h.sim.player_turns_public(), sim_hp(&h));
+    assert_eq!(before, after);
+}
+
+#[test]
+fn the_frame_draws_the_world_entities_inside_the_viewport() {
+    let h = harness();
+    let frame = compose_frame(&h);
+    let TileVisual::Glyph { ch: player_ch } = h.tiles.get("creature.player").visual;
+    let TileVisual::Glyph { ch: goblin_ch } = h.tiles.get("creature.goblin").visual;
+    // The player and goblin are drawn at their cells, not just in the log.
+    assert_eq!(cell_at(&frame, 1, 1).glyph, h.atlas.slot(player_ch));
+    assert_eq!(cell_at(&frame, 3, 1).glyph, h.atlas.slot(goblin_ch));
+    // The log column starts where the viewport ends.
+    assert_eq!(cell_at(&frame, layout::LOG_X, 0).glyph, h.atlas.slot('┌'));
+    assert_eq!(cell_at(&frame, 0, layout::PANEL_Y).glyph, h.atlas.slot('┌'));
+}
+
+#[test]
+fn the_hud_and_log_show_live_values() {
+    let mut h = harness();
+    h.sim.submit_action(PlayerAction::Wait).expect("wait");
+    let frame = compose_frame(&h);
+    let hp = sim_hp(&h);
+    let hud = read_text(&frame, &h.atlas, 2, layout::HUD_ROW, 10);
+    assert!(
+        hud.starts_with(&format!("HP {hp}/")),
+        "HUD HP readout: {hp} -> {hud:?}"
+    );
+    let clock = read_text(&frame, &h.atlas, 86, layout::HUD_ROW, 8);
+    assert_eq!(clock, "turn 1  ");
+    // The log column's last interior row carries the newest event line.
+    let log_row = read_text(
+        &frame,
+        &h.atlas,
+        layout::LOG_RECT.inner().x,
+        layout::LOG_RECT.inner().y + layout::LOG_RECT.inner().h - 1,
+        22,
+    );
+    assert!(!log_row.trim().is_empty(), "log tail must be visible");
+    let newest = h.sim.log().last().expect("a log line");
+    assert!(
+        newest.starts_with(log_row.trim())
+            || log_row.trim().starts_with(&newest[..newest.len().min(10)]),
+        "newest line {newest:?} vs drawn {log_row:?}"
+    );
+}
+
+#[test]
+fn a_redraw_of_an_unchanged_sim_is_byte_identical() {
+    let h = harness();
+    let first = compose_frame(&h);
+    let second = compose_frame(&h);
+    assert_eq!(first.len(), second.len());
+    for (a, b) in first.iter().zip(second.iter()) {
+        assert_eq!(
+            (a.x, a.y, a.glyph, a.fg, a.bg),
+            (b.x, b.y, b.glyph, b.fg, b.bg)
+        );
+    }
+}
+
+#[test]
+fn the_composed_frame_covers_the_screen_exactly_once() {
+    let h = harness();
+    let frame = compose_frame(&h);
+    assert_eq!(frame.len(), (layout::SCREEN_W * layout::SCREEN_H) as usize);
+    let mut seen = vec![false; (layout::SCREEN_W * layout::SCREEN_H) as usize];
+    for c in &frame {
+        let i = (c.y * layout::SCREEN_W + c.x) as usize;
+        assert!(!seen[i], "cell ({},{}) composed twice", c.x, c.y);
+        seen[i] = true;
+    }
+    assert!(seen.iter().all(|s| *s), "a screen cell was never composed");
+}

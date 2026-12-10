@@ -70,6 +70,16 @@ impl Atlas {
     pub fn slot(&self, ch: char) -> u32 {
         self.slots.get(&ch).copied().unwrap_or(0)
     }
+
+    /// The character a slot was built for (the reverse of [`Self::slot`]), used
+    /// by the text frame dump and by tests that read cells back. `None` for
+    /// slot 0 (the unknown-glyph box) and for slots nothing was built into.
+    pub fn char_of(&self, slot: u32) -> Option<char> {
+        self.slots
+            .iter()
+            .find(|(_, s)| **s == slot)
+            .map(|(ch, _)| *ch)
+    }
 }
 
 #[cfg(test)]
@@ -103,5 +113,14 @@ mod tests {
         let a = Atlas::build(&['a', 'a', 'b']);
         assert_eq!(a.slot('a'), 1);
         assert_eq!(a.slot('b'), 2);
+    }
+
+    #[test]
+    fn slots_resolve_back_to_their_character() {
+        let a = Atlas::build(&['a', 'b', '─']);
+        assert_eq!(a.char_of(a.slot('b')), Some('b'));
+        assert_eq!(a.char_of(a.slot('─')), Some('─'));
+        assert_eq!(a.char_of(0), None);
+        assert_eq!(a.char_of(999), None);
     }
 }

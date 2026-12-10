@@ -1592,6 +1592,15 @@ impl Sim {
         self.player_turns
     }
 
+    /// The player's pending telegraphed action, as a read-only copy:
+    /// `(ability id, started_at tick, duration ticks)`. `None` when nothing is
+    /// pending. Never takes the pending state — the completion turn does that.
+    pub fn windup_readout(&self) -> Option<(String, u64, u64)> {
+        self.ctx
+            .pending_windup(self.player)
+            .map(|p| (p.ability.clone(), p.started_at, p.duration))
+    }
+
     /// Batch metrics: non-player scheduled turns resolved and the subset the
     /// stagger skip seam consumed (the no-stun-lock ratio numerator).
     pub fn enemy_turns_public(&self) -> (u64, u64) {
@@ -2704,11 +2713,24 @@ pub fn progression_summary_from(
 /// background falls through to the terrain tile under it (an entity tile with
 /// no `bg` inherits the terrain's). A pure reader: no event dispatch, no sim
 /// mutation; `targets` must already be in deterministic (entity-id) order.
+#[allow(dead_code)] // the viewport-offset form is the draw path; this is its origin
 pub fn build_cells(
     map: &Zone,
     tiles: &TileRegistry,
     atlas: &Atlas,
     targets: &[RenderTarget],
+) -> Vec<Cell> {
+    build_cells_at(map, tiles, atlas, targets, (0, 0))
+}
+
+/// [`build_cells`] with the world viewport shifted by `origin`: the same cells,
+/// their coordinates offset into the screen grid the UI composes over.
+pub fn build_cells_at(
+    map: &Zone,
+    tiles: &TileRegistry,
+    atlas: &Atlas,
+    targets: &[RenderTarget],
+    origin: (u32, u32),
 ) -> Vec<Cell> {
     let mut cells: Vec<Option<Cell>> = vec![None; map.width * map.height];
     let mut set = |x: usize, y: usize, id: &str, under: Option<&Tile>| {
@@ -2717,8 +2739,8 @@ pub fn build_cells(
         let bg = t.bg.or(under.and_then(|u| u.bg)).unwrap_or(Rgb::BLACK);
         let (f, b) = (t.fg.to_f32(), bg.to_f32());
         cells[y * map.width + x] = Some(Cell {
-            x: x as u32,
-            y: y as u32,
+            x: x as u32 + origin.0,
+            y: y as u32 + origin.1,
             glyph: atlas.slot(ch),
             fg: [f[0], f[1], f[2], 1.0],
             bg: [b[0], b[1], b[2], 1.0],
