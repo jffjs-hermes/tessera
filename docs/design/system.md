@@ -52,6 +52,7 @@ flowchart LR
     Bridge["tessera::scripting::ScriptBridge\nWorldAccess + SharedSim"]
     Sim["tessera::sim::Sim\nheadless sim owner"]
     Render["tessera-render\nread-only cells"]
+    Ui["tessera::ui\nUiState + snapshot + compose"]
     Inspector["devtools::inspector\nread-only snapshot"]
     Binary["tessera binary\ninput / window / CLI"]
 
@@ -67,10 +68,13 @@ flowchart LR
     Derived --> Inspector
     Render --> Binary
     Binary --> Sim
+    Sim --> Ui
+    Ui --> Render
+    Binary --> Ui
 
     classDef planned stroke-dasharray: 5 5
     PlannedMods["tessera-mods — planned crate"]:::planned
     PlannedMods -. future loader boundary .-> Vfs
 ```
 
-**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `combat.rs` resolves `Attack` using cached `Derived`/`Combat` inputs and the named `combat` RNG stream; `items.rs` owns persistent equipment/inventory parts; `progression.rs` validates persistent progression parts and dispatches `LevelUp`/`SkillLearned` while Luau supplies costs, discounts, and unlock policy. `save.rs` persists progression/build decisions and restores renderable state. `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` is planned as a separate crate; the current mod loading path is in the existing core/binary code.
+**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `tessera::ui` reads an owned `UiSnapshot`, composes overlays into the same cell frame, and translates keys into plain UI actions without owning simulation state. `combat.rs` resolves `Attack` using cached `Derived`/`Combat` inputs and the named `combat` RNG stream; `items.rs` owns persistent equipment/inventory parts; `progression.rs` validates persistent progression parts and dispatches `LevelUp`/`SkillLearned` while Luau supplies costs, discounts, and unlock policy. `save.rs` persists progression/build decisions and restores renderable state. `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` is planned as a separate crate; the current mod loading path is in the existing core/binary code.
