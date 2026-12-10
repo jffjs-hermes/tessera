@@ -42,7 +42,7 @@ const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/base");
 const WIDTH: usize = 22;
 const HEIGHT: usize = 8;
 /// The wall column that splits the fixture into two rooms.
-const WALL_X: i32 = 10;
+const WALL_X: i32 = 9;
 /// The one open row of the wall column.
 const DOOR_Y: i32 = 4;
 
@@ -217,9 +217,9 @@ fn an_unseen_wall_cell_is_never_drawn() {
         cells.len()
     );
 
-    // A cell one column past the wall on the row above the door is inside the
-    // sight radius (squared distance 53 against a radius of 8) yet the wall
-    // column stands between it and the player: not visible, not drawn.
+    // A cell past the wall column on the row below the door is inside the sight
+    // radius (squared distance 53 against a radius of 8) yet the wall column
+    // stands between it and the player: not visible, not drawn.
     let hidden = Point::new(11, 6);
     assert!(
         !visible.contains(&hidden),
