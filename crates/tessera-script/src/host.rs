@@ -309,6 +309,42 @@ pub trait WorldRead: Send + Sync + 'static {
     }
     /// Integer squared straight-line distance `dist2(a, b)`.
     fn distance(&self, a: u64, b: u64) -> Option<u32>;
+    /// The viewer's authored sight radius: blueprint data (a `Sight` part),
+    /// clamped by the host to the native reach cap. The visibility reads below
+    /// derive their extent from it, so perception range stays content-owned.
+    /// Fail-closed default: the native fallback radius.
+    fn sight_radius(&self, entity: u64) -> u32 {
+        let _ = entity;
+        tessera_core::fov::DEFAULT_SIGHT_RADIUS
+    }
+    /// Whether `from` can see one cell `(x, y)` right now.
+    ///
+    /// The native line-of-sight primitive over the live zone: one call per
+    /// decision, no set allocation, no script round trip. Fail-closed `false`
+    /// for an entity without a live position, an out-of-zone cell, or an
+    /// occluded cell. This is the detection query a policy script uses in
+    /// place of a bare straight-line distance check.
+    fn visible(&self, from: u64, x: i32, y: i32) -> bool {
+        let _ = (from, x, y);
+        false
+    }
+    /// Whether `from` can see the *entity* `target` right now.
+    ///
+    /// The per-target form of [`WorldRead::visible`]: the target's cell is
+    /// resolved natively, so a policy needs no coordinate plumbing and an
+    /// absent/despawned target reads `false` instead of erroring.
+    fn can_see(&self, from: u64, target: u64) -> bool {
+        let _ = (from, target);
+        false
+    }
+    /// The viewer's whole derived visible set, as `(x, y)` rows in sorted
+    /// `Point` order (`x`, then `y`). `None` when the entity has no live
+    /// position. Read-only and derived on demand: nothing is stored, so there
+    /// is nothing to invalidate and nothing to save.
+    fn visible_cells(&self, from: u64) -> Option<Vec<(i32, i32)>> {
+        let _ = from;
+        None
+    }
     /// One deterministic native A* path from `a` to `b` (excluding `from`,
     /// including `to`), or `None` when unreachable/budget-exceeded. The path is
     /// returned as a list of `(x, y)` cells; scripts step one cell per turn.
@@ -930,6 +966,63 @@ impl ScriptHost {
                     .create_table()
                     .map_err(|e: mlua::Error| mlua::Error::RuntimeError(e.to_string()))?;
                 for (idx, (x, y)) in path.iter().enumerate() {
+                    let pt = lua2
+                        .create_table()
+                        .map_err(|e: mlua::Error| mlua::Error::RuntimeError(e.to_string()))?;
+                    pt.set("x", *x)
+                        .map_err(|e: mlua::Error| mlua::Error::RuntimeError(e.to_string()))?;
+                    pt.set("y", *y)
+                        .map_err(|e: mlua::Error| mlua::Error::RuntimeError(e.to_string()))?;
+                    tbl.set(idx + 1, pt).map_err(mlua_lua_err)?;
+                }
+                Ok(Value::Table(tbl))
+            })?,
+        )?;
+
+        let world_read = shared.world_read.clone();
+        t.set(
+            "sight_radius",
+            lua.create_function(move |_, entity: i64| {
+                Ok(world_read.sight_radius(entity as u64) as i64)
+            })?,
+        )?;
+
+        // `engine.visible(from, x, y)`: the native line-of-sight query, one
+        // call per decision. Detection policy reads this instead of rolling
+        // its own geometry; the scan never crosses back into a script.
+        let world_read = shared.world_read.clone();
+        t.set(
+            "visible",
+            lua.create_function(move |_, (from, x, y): (i64, i64, i64)| {
+                Ok(world_read.visible(from as u64, x as i32, y as i32))
+            })?,
+        )?;
+
+        // `engine.can_see(from, target)`: the per-target form — the target's
+        // cell is resolved natively, so a policy needs no coordinate plumbing.
+        // An absent/despawned entity answers `false` (fail-closed).
+        let world_read = shared.world_read.clone();
+        t.set(
+            "can_see",
+            lua.create_function(move |_, (from, target): (i64, i64)| {
+                Ok(world_read.can_see(from as u64, target as u64))
+            })?,
+        )?;
+
+        // `engine.visible_cells(from)`: the whole derived visible set as an
+        // array of `{x, y}` rows, already in the native sorted order. Scripts
+        // never loop the map for this — one call returns the bounded set.
+        let world_read = shared.world_read.clone();
+        t.set(
+            "visible_cells",
+            lua.create_function(move |lua2, from: i64| {
+                let Some(cells) = world_read.visible_cells(from as u64) else {
+                    return Ok(Value::Nil);
+                };
+                let tbl = lua2
+                    .create_table()
+                    .map_err(|e: mlua::Error| mlua::Error::RuntimeError(e.to_string()))?;
+                for (idx, (x, y)) in cells.iter().enumerate() {
                     let pt = lua2
                         .create_table()
                         .map_err(|e: mlua::Error| mlua::Error::RuntimeError(e.to_string()))?;

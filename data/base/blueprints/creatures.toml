@@ -26,12 +26,15 @@ parts.ActorEnergy = { speed = 100 }
 [Player]
 inherits = "Humanoid"
 parts.Render = { tile = "creature.player" }
+# Perception reach the player's derived visible set is computed with.
+parts.Sight = { radius = 8 }
 scripts = ["scripts/player_respawn.luau"]
 
 [Goblin]
 inherits = "Humanoid"
 parts.Render = { tile = "creature.goblin" }
 parts.GoblinBrain = { detect = 10 }
+parts.Sight = { radius = 10 }
 parts.Health = { hp = 3 }
 # The S1 goblin fixture (s1-stats §4.6, from prototype_class_sim.py's ENEMY
 # table: L2, M9/A13/T9/W6/I7, ac 2): its own attributes/level override the

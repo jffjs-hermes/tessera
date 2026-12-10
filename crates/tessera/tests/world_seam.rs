@@ -19,7 +19,7 @@ use tessera::scripting::ScriptBridge;
 use tessera::sim::{PlayerAction, Sim};
 use tessera_core::ecs::EntityBroker;
 use tessera_core::events::Point;
-use tessera_core::vfs::DirVfs;
+use tessera_core::vfs::{DirVfs, Vfs};
 use tessera_core::world::{RenderTile, World};
 use tessera_core::zone::Zone;
 
@@ -44,8 +44,15 @@ fn build_world(vfs: &DirVfs, bridge: &ScriptBridge) -> World {
         .register_part::<tessera_core::events::Health>(tessera_core::events::PART_HEALTH)
         .expect("register Health");
 
-    // Load the shipped `zapper.luau`? No — tests load their own scripts on the
-    // bridge; only the part schemas are mirrored here.
+    // Load the schema-only shipped script so parts the blueprints declare
+    // (e.g. `Sight`) have a registry entry. Behavioural scripts stay unloaded
+    // here — the tests load their own onto the bridge.
+    let schema_src = vfs
+        .read_to_string("scripts/sight.luau")
+        .expect("read the sight schema script");
+    bridge
+        .load("scripts/sight.luau", "scripts/sight.luau", &schema_src)
+        .expect("load the sight schema");
     bridge.sync_schemas(&mut world).expect("sync schemas");
     world.load(vfs).expect("load blueprints");
     world

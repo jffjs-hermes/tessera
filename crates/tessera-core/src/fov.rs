@@ -52,6 +52,28 @@ use std::collections::BTreeSet;
 use crate::events::Point;
 use crate::zone::Zone;
 
+/// Sight radius a viewer gets when its blueprint carries no explicit radius.
+///
+/// The per-viewer radius is blueprint data (a `Sight` part); this constant is
+/// only the fallback so every positioned entity still has a well-defined,
+/// deterministic reach, including entities spawned before content authors a
+/// radius for them.
+pub const DEFAULT_SIGHT_RADIUS: u32 = 8;
+
+/// Upper bound on any viewer's sight radius.
+///
+/// The radius is authored content, so it is clamped rather than trusted: a
+/// hostile or mistyped blueprint value cannot turn one per-actor sight query
+/// into a whole-map scan.
+pub const MAX_SIGHT_RADIUS: u32 = 48;
+
+/// Clamp an authored sight radius into `[0, MAX_SIGHT_RADIUS]`.
+///
+/// Radius zero is legal: the viewer sees only its own cell.
+pub fn clamp_sight_radius(radius: u32) -> u32 {
+    radius.min(MAX_SIGHT_RADIUS)
+}
+
 /// The eight octant reflections as `(xx, xy, yx, yy)`: a scan cell at lateral
 /// offset `dx` (`<= 0`) and depth `d` (`> 0`) maps to
 /// `(origin.x + dx*xx - d*xy, origin.y + dx*yx - d*yy)`.

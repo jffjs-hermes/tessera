@@ -3,9 +3,10 @@
 --
 -- The real AI path (the ActorTurnStart turn hook) with a creature-local brain
 -- part, so the demo goblin's respawn response never applies to a batch run.
--- Detection is straight-line squared distance <= detect^2, as on the demo
--- goblin; the walk is the engine's grid path, so the single-file queue through
--- a choke point is emergent from occupancy rather than scripted.
+-- Detection is sight AND range: the native line-of-sight scan must see the foe
+-- (no wall or corner between them) and the foe must be inside `detect`, the
+-- brain's range. The walk is the engine's grid path, so the single-file queue
+-- through a choke point is emergent from occupancy rather than scripted.
 --
 -- Two policy rules ride on top of phase 1:
 --   - Dirty Trick: adjacent, the player is not already blinded, a 60% gate
@@ -48,7 +49,15 @@ engine.on("ActorTurnStart", engine.NORMAL, function(ev)
 
   local detect = brain.detect or 10
   local d2 = engine.distance(me, foe)
-  if d2 == nil or d2 > detect * detect then return true end
+  -- Occlusion cancels the chase: straight-line proximity through a wall is not
+  -- a sighting. `Sight.radius` (blueprint data) bounds the scan.
+  if d2 == nil or d2 > detect * detect or not engine.can_see(me, foe) then
+    -- Out of sight (never seen, or the line went dark): take a seeded step so
+    -- the raider can work around the terrain that broke the sight line instead
+    -- of standing still for the rest of the fight.
+    engine.wander(me)
+    return true
+  end
 
   if d2 <= ADJACENT2 then
     -- The design's 60% use gate, drawn from the raider's own named stream.

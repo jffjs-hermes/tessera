@@ -59,13 +59,22 @@ impl NavWorld {
         );
         entities.insert(
             2,
-            BTreeMap::from([(
-                "Position".to_string(),
-                BTreeMap::from([
-                    ("x".to_string(), PartValue::Int(3)),
-                    ("y".to_string(), PartValue::Int(1)),
-                ]),
-            )]),
+            BTreeMap::from([
+                (
+                    "Position".to_string(),
+                    BTreeMap::from([
+                        ("x".to_string(), PartValue::Int(3)),
+                        ("y".to_string(), PartValue::Int(1)),
+                    ]),
+                ),
+                // The foe carries an authored (narrow) sight radius, so the
+                // visibility reads can be asserted against blueprint data
+                // rather than a fixed host constant.
+                (
+                    "Sight".to_string(),
+                    BTreeMap::from([("radius".to_string(), PartValue::Int(1))]),
+                ),
+            ]),
         );
         Self {
             entities: Arc::new(Mutex::new(entities)),
@@ -222,6 +231,47 @@ impl WorldRead for NavWorld {
         let (ax, ay) = self.position(a)?;
         let (bx, by) = self.position(b)?;
         Some(path::dist2(Point::new(ax, ay), Point::new(bx, by)))
+    }
+    fn sight_radius(&self, entity: u64) -> u32 {
+        let snap = self.snapshot();
+        match snap
+            .get(&entity)
+            .and_then(|p| p.get("Sight"))
+            .and_then(|f| f.get("radius"))
+        {
+            Some(PartValue::Int(v)) if *v >= 0 => tessera_core::fov::clamp_sight_radius(*v as u32),
+            _ => tessera_core::fov::DEFAULT_SIGHT_RADIUS,
+        }
+    }
+    fn visible(&self, from: u64, x: i32, y: i32) -> bool {
+        let Some((fx, fy)) = self.position(from) else {
+            return false;
+        };
+        tessera_core::fov::is_visible(
+            &self.zone,
+            Point::new(fx, fy),
+            self.sight_radius(from),
+            Point::new(x, y),
+        )
+    }
+    fn can_see(&self, from: u64, target: u64) -> bool {
+        let Some((tx, ty)) = self.position(target) else {
+            return false;
+        };
+        self.visible(from, tx, ty)
+    }
+    fn visible_cells(&self, from: u64) -> Option<Vec<(i32, i32)>> {
+        let (fx, fy) = self.position(from)?;
+        Some(
+            tessera_core::fov::visible_cells(
+                &self.zone,
+                Point::new(fx, fy),
+                self.sight_radius(from),
+            )
+            .into_iter()
+            .map(|p| (p.x, p.y))
+            .collect(),
+        )
     }
     fn path(&self, from: u64, to: u64) -> Option<Vec<(i32, i32)>> {
         use tessera_core::path;
@@ -606,4 +656,81 @@ fn tuning_binding_rejects_writes() {
         )
     });
     assert!(msg_readonly, "{res:?}");
+}
+
+/// The visibility reads: `engine.visible` answers for one cell,
+/// `engine.can_see` resolves the target's cell natively, `engine.visible_cells`
+/// returns the whole set in deterministic order, and `engine.sight_radius`
+/// reports the blueprint-authored reach. Unknown entities fail closed.
+#[test]
+fn visibility_api_registers_and_answers() {
+    let (mut h, _nav) = nav_host();
+    h.load_script(
+        "sight",
+        "Bp",
+        r#"-- tessera-api: 1
+             engine.on("Move", engine.NORMAL, function(ev)
+               local me = ev.target
+               -- Player at (1,1) with the default radius sees the open cell
+               -- next to it and the foe two cells away.
+               assert(engine.sight_radius(me) == 8, "default sight radius")
+               assert(engine.visible(me, 2, 1), "adjacent open cell visible")
+               assert(engine.can_see(me, 2), "foe in an open line is seen")
+               -- The foe's own authored radius is 1: it cannot see back across
+               -- a two-cell gap, so perception reach is blueprint data.
+               assert(engine.sight_radius(2) == 1, "authored sight radius")
+               assert(not engine.can_see(2, me), "narrow radius cannot see far")
+               -- Fail-closed reads: out of bounds and an absent entity.
+               assert(not engine.visible(me, -1, 1), "out-of-bounds cell")
+               assert(not engine.visible(me, 1, 99), "off-zone cell")
+               assert(not engine.can_see(me, 424242), "absent target")
+               assert(not engine.can_see(424242, me), "absent viewer")
+               local cells = engine.visible_cells(me)
+               assert(cells and #cells >= 1, "visible set")
+               assert(engine.visible_cells(424242) == nil, "absent set is nil")
+               local prev_x, prev_y = -100000, -100000
+               local saw_origin, saw_foe = false, false
+               for i = 1, #cells do
+                 local c = cells[i]
+                 assert(c.x > prev_x or (c.x == prev_x and c.y >= prev_y),
+                        "visible set is sorted")
+                 prev_x, prev_y = c.x, c.y
+                 if c.x == 1 and c.y == 1 then saw_origin = true end
+                 if c.x == 3 and c.y == 1 then saw_foe = true end
+               end
+               assert(saw_origin, "the viewer's own cell is visible")
+               assert(saw_foe, "the visible foe is in the set")
+               engine.log("sight-ok")
+               return true
+             end)"#,
+    )
+    .expect("loads");
+    let res = h.dispatch("Move", 1, &[]);
+    assert_eq!(res.error_count(), 0, "{res:?}");
+    let log = h.drain_log();
+    assert!(log.contains(&"sight-ok".to_string()), "{log:?}");
+}
+
+/// A host built without a reader answers the visibility reads fail-closed
+/// instead of panicking: nothing is visible and no set is returned.
+#[test]
+fn visibility_reads_fail_closed_without_a_reader() {
+    let mut h = ScriptHost::new(Box::new(NavWorld::new()));
+    h.load_script(
+        "closed",
+        "Bp",
+        r#"-- tessera-api: 1
+             engine.on("Move", engine.NORMAL, function(ev)
+               assert(not engine.visible(ev.target, 1, 1), "no reader: cell")
+               assert(not engine.can_see(ev.target, 2), "no reader: target")
+               assert(engine.visible_cells(ev.target) == nil, "no reader: set")
+               assert(engine.sight_radius(ev.target) == 8, "no reader: radius")
+               engine.log("closed-ok")
+               return true
+             end)"#,
+    )
+    .expect("loads");
+    let res = h.dispatch("Move", 1, &[]);
+    assert_eq!(res.error_count(), 0, "{res:?}");
+    assert!(h.drain_log().contains(&"closed-ok".to_string()));
 }
