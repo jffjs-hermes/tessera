@@ -38,6 +38,13 @@ use crate::tiles::TileRegistry;
 use crate::vfs::Vfs;
 use crate::worldgen;
 
+/// Terrain ids that let sight through. The base tile set is the only authored
+/// terrain today, and only its floor is see-through; every other id — the wall
+/// tile and anything unknown — blocks sight (fail-closed). A cell-property layer
+/// for closing doors, foliage or glass extends [`Zone::is_opaque`] rather than
+/// this list, so walkability stays a pure function of terrain.
+pub const TRANSPARENT_TERRAIN: [&str; 1] = ["terrain.floor"];
+
 /// Blueprint spawn points a zone declares in its `[spawns]` table: which
 /// blueprint is placed at the zone `start` tile, and which blueprints are
 /// spawned at seeded random walkable-empty tiles (in list order). The demo
@@ -185,6 +192,26 @@ impl Zone {
     /// respawn logic composes (`walkable && !occupied`).
     pub fn is_walkable(&self, x: i32, y: i32) -> bool {
         self.in_bounds(x, y) && self.tile_id(x as usize, y as usize) != "terrain.wall"
+    }
+
+    /// Terrain-based opacity: whether a cell blocks sight.
+    ///
+    /// The sight-side twin of [`Self::is_walkable`]: the only base terrain that
+    /// blocks sight is `terrain.wall`, so on the base tile set opacity is
+    /// walkability inverted. It is deliberately a separate named predicate
+    /// rather than `!is_walkable` so a later cell-property layer (doors that
+    /// close, foliage, glass) extends opacity without touching walkability or
+    /// the field-of-view scan.
+    ///
+    /// Fail-closed: an out-of-bounds cell is opaque, and so is any terrain id
+    /// the sight rules do not know — only the ids listed in
+    /// [`TRANSPARENT_TERRAIN`] are see-through. A missing or malformed terrain
+    /// definition therefore darkens a cell instead of leaking sight through it.
+    pub fn is_opaque(&self, x: i32, y: i32) -> bool {
+        if !self.in_bounds(x, y) {
+            return true;
+        }
+        !TRANSPARENT_TERRAIN.contains(&self.tile_id(x as usize, y as usize))
     }
 
     /// The tile ids used by this zone that have no definition in `reg`,
