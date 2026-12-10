@@ -3,7 +3,7 @@
 Status: research spec for M6 (author: researcher bot; owner answers recorded — spec ready for approval). Grounded in
 [architecture.md](../architecture.md) §3 (Pathfinding/FOV, Noise rows), §4 (planned
 `tessera-world` crate), §5 ("Core (native) owns: grid and map storage, walkable and occupied
-queries, distance, deterministic A* pathfinding, FOV (later), the seeded RNG streams, event
+queries, distance, deterministic A* pathfinding, recursive-shadowcasting FOV and visible sets, the seeded RNG streams, event
 dispatch, the scheduler, spawn and despawn, and emitting a `Died` event…"), §6 ("Scripts (Luau)
 own: the AI policy (wander, chase when within range, attack when adjacent), the death and
 respawn policy…"), §8 (M6 scope and the five demo acceptance items), [determinism.md](../determinism.md),

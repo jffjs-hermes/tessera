@@ -24,6 +24,7 @@ flowchart LR
         Combat["combat.rs\nattack resolution + combat cache"]
         Items["items.rs\nequipment + inventory"]
         Progression["progression.rs\nProgression, Teacher, Tome"]
+        Fov["fov.rs\nLOS + visible sets"]
         Save["save.rs\nversioned persistence + replay state"]
         Vfs --> World
         Vfs --> Zone
@@ -38,6 +39,8 @@ flowchart LR
         Items --> Broker
         Progression --> Events
         Progression --> Broker
+        Zone --> Fov
+        Broker --> Fov
         Save --> Broker
     end
 
@@ -59,6 +62,7 @@ flowchart LR
     World --> Bridge
     Broker <--> Bridge
     Zone --> Bridge
+    Fov --> Bridge
     Scheduler <--> Bridge
     Bridge <--> Host
     Sim --> Scheduler
@@ -77,4 +81,4 @@ flowchart LR
     PlannedMods -. future loader boundary .-> Vfs
 ```
 
-**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `tessera::ui` reads an owned `UiSnapshot`, composes overlays into the same cell frame, and translates keys into plain UI actions without owning simulation state. `combat.rs` resolves `Attack` using cached `Derived`/`Combat` inputs and the named `combat` RNG stream; `items.rs` owns persistent equipment/inventory parts; `progression.rs` validates persistent progression parts and dispatches `LevelUp`/`SkillLearned` while Luau supplies costs, discounts, and unlock policy. `save.rs` persists progression/build decisions and restores renderable state. `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` is planned as a separate crate; the current mod loading path is in the existing core/binary code.
+**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `tessera::ui` reads an owned `UiSnapshot`, composes overlays into the same cell frame, and translates keys into plain UI actions without owning simulation state. `fov.rs` owns native LOS and per-entity visible sets; the bridge exposes read-only visibility queries to Luau, whose AI scripts own detection policy. `combat.rs` resolves `Attack` using cached `Derived`/`Combat` inputs and the named `combat` RNG stream; `items.rs` owns persistent equipment/inventory parts; `progression.rs` validates persistent progression parts and dispatches `LevelUp`/`SkillLearned` while Luau supplies costs, discounts, and unlock policy. `save.rs` persists progression/build decisions and restores renderable state. `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` is planned as a separate crate; the current mod loading path is in the existing core/binary code.

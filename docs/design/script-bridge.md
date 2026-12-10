@@ -24,6 +24,9 @@ flowchart LR
     Native["native core\nRNG, path queries, event invariants,
 serialization, hot loops"] --> Bus
     Cache["effects::Derived\ncached read model"] --> Native
+    Fov["tessera_core::fov\nnative visible sets"] --> Visibility["engine.visible /\nengine.visible_cells"]
+    Visibility --> Handlers
+    Native --> Fov
 
     subgraph Boundary[Determinism boundary]
         Read["reads return owned snapshots"]
