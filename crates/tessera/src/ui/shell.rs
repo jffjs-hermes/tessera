@@ -10,6 +10,7 @@
 use tessera_render::Cell;
 use tessera_render::atlas::Atlas;
 
+use super::dialog::{DialogView, panel_cells};
 use super::layout::{
     HUD_ROW, LOG_RECT, PANEL_RECT, SCREEN_H, SCREEN_W, SLOT_COUNT, SLOT_ROW, SLOT_STATE_ROW,
     SLOT_W, STATUS_ROW, WORLD_RECT,
@@ -20,6 +21,27 @@ use super::snapshot::UiSnapshot;
 /// Compose one full screen frame: the world cells first, then the log column
 /// and the bottom panel over their own regions.
 pub fn compose(world: &[Cell], snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
+    compose_layers(world, snapshot, None, atlas)
+}
+
+/// Compose the frame with an open dialog panel drawn over it. The panel covers
+/// only its own rectangle — the world, the log and the HUD stay visible around
+/// it, which is the point of an overlay rather than a separate screen.
+pub fn compose_with_panel(
+    world: &[Cell],
+    snapshot: &UiSnapshot,
+    panel_view: &DialogView,
+    atlas: &Atlas,
+) -> Vec<Cell> {
+    compose_layers(world, snapshot, Some(panel_view), atlas)
+}
+
+fn compose_layers(
+    world: &[Cell],
+    snapshot: &UiSnapshot,
+    panel_view: Option<&DialogView>,
+    atlas: &Atlas,
+) -> Vec<Cell> {
     let mut frame: Vec<Option<Cell>> = vec![None; (SCREEN_W * SCREEN_H) as usize];
     let mut put = |c: Cell| {
         if c.x < SCREEN_W && c.y < SCREEN_H {
@@ -38,6 +60,11 @@ pub fn compose(world: &[Cell], snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell
     }
     for c in hud_cells(snapshot, atlas) {
         put(c);
+    }
+    if let Some(view) = panel_view {
+        for c in panel_cells(view, atlas) {
+            put(c);
+        }
     }
     frame
         .into_iter()
@@ -370,5 +397,32 @@ mod tests {
             seen[(c.y * SCREEN_W + c.x) as usize] = true;
         }
         assert!(seen.iter().all(|s| *s));
+    }
+
+    #[test]
+    fn an_open_panel_is_drawn_over_the_world_and_leaves_it_visible() {
+        use crate::ui::dialog::{DialogLine, DialogView};
+        let a = atlas();
+        let view = DialogView {
+            title: "PAUSED".to_string(),
+            lines: vec![DialogLine {
+                text: "Resume".to_string(),
+                dim: false,
+            }],
+            selection: Some(0),
+            footer: "enter select".to_string(),
+        };
+        let frame = compose_with_panel(&world_cells(&a), &sample_snapshot(), &view, &a);
+        // The frame is still fully painted exactly once.
+        assert_eq!(frame.len(), (SCREEN_W * SCREEN_H) as usize);
+        // The panel's title lands somewhere over the world, and its row exists...
+        let found = (0..SCREEN_H).any(|y| text_at(&a, &frame, 0, y, SCREEN_W).contains("PAUSED"));
+        assert!(found, "the panel title is not drawn anywhere");
+        // ...while the world is still visible at the viewport's far corner.
+        assert_eq!(
+            glyph_at(&frame, WORLD_W - 1, WORLD_H - 1),
+            a.slot('.'),
+            "the overlay must not blank the world around it"
+        );
     }
 }
