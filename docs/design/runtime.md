@@ -47,6 +47,8 @@ flowchart TD
     Charge --> Next["next ready actor"]
     Broker --> Read["Sim::renderables / text_map\nread state only"]
     Zone["SimContext::map : Zone"] --> Native
+    Native --> Visible["Sim::visible_cells(player)\nnative visible-set filter"]
+    Visible --> Read
     Read --> Renderer["tessera-render\nread-only renderer"]
     Read --> UiRead["ui::snapshot::build\nowned UiSnapshot"]
     UiRead --> Compose["ui::shell::compose\nHUD + log + dialogs"]
@@ -62,4 +64,4 @@ flowchart TD
     RendererOwner -.-> Renderer
 ```
 
-**Legend:** `Move`, `Attack`, `BeforeHit`, `Hit`, `Missed`, `Blocked`, `TakeDamage`, `Death`, `UseAbility`, `RecomputeDerived`, `LevelUp`, `SkillLearned`, and `ActorTurnStart` are typed events. `ui::state::step` owns screen navigation and targeting cursor state only; confirmed actions become ordinary simulation input. Native validates adjacent/line/area targets, owns fixed timing and wind-up cancellation/completion, progression invariants, and combat resolution on named streams; scripts provide ability/progression policy and cached inputs. Status application uses the named `status` stream where potency rolls exist, and status expiry/stacking/modifiers are native. Equipment, inventory, progression and build inputs are persistent state, while `Combat` and `Derived` are rebuilt caches. `ui::shell::compose` is downstream of state reads and draws into the same renderer frame; it never dispatches events, advances time, feeds RNG, or mutates the broker. Native hot-loop reads use caches and do not call scripts.
+**Legend:** `Move`, `Attack`, `BeforeHit`, `Hit`, `Missed`, `Blocked`, `TakeDamage`, `Death`, `UseAbility`, `RecomputeDerived`, `LevelUp`, `SkillLearned`, and `ActorTurnStart` are typed events. `ui::state::step` owns screen navigation and targeting cursor state only; confirmed actions become ordinary simulation input. Native validates adjacent/line/area targets, owns fixed timing and wind-up cancellation/completion, progression invariants, combat resolution, LOS, and visible-set filtering on named native paths; scripts provide ability/progression policy, FOV-based detection policy, and cached inputs. Status application uses the named `status` stream where potency rolls exist, and status expiry/stacking/modifiers are native. Equipment, inventory, progression and build inputs are persistent state, while `Combat` and `Derived` are rebuilt caches. `ui::shell::compose` is downstream of state reads and draws into the same renderer frame; it never dispatches events, advances time, feeds RNG, or mutates the broker. Native hot-loop reads use caches and do not call scripts.

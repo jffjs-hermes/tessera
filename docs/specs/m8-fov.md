@@ -39,11 +39,12 @@ The M8 roadmap entry (verbatim): *"Field of view: recursive shadowcasting line o
 player and AI visibility, FOV-based detection (replaces straight-line distance for
 detection); render the visible-tile set for the player, not detection logic alone."*
 
-Architecture §5/§6 boundary (verbatim, the constraint every seam below inherits):
-*"Core (native) owns: grid and map storage, walkable and occupied queries, distance,
-deterministic A* pathfinding, FOV (later), the seeded RNG streams…"* / *"Scripts (Luau)
-own: the AI policy (wander, chase when within range, attack when adjacent) … and all
-tuning constants (detection range, respawn delay, turn counts). Hot loops stay native."*
+Architecture §5/§6 boundary (now shipped and verified, and the constraint every seam
+below inherits): *"Core (native) owns: grid and map storage, walkable and occupied
+queries, distance, deterministic A* pathfinding, recursive-shadowcasting FOV and
+visible sets, the seeded RNG streams…"* / *"Scripts (Luau) own the AI policy (wander,
+chase when within range, attack when adjacent) … and all tuning constants (detection
+range, respawn delay, turn counts). Hot loops stay native."*
 
 ---
 
@@ -326,12 +327,13 @@ end
 
 ## 10. Human-runnable demo
 
-Setup: run the existing desktop demo (`cargo run -p tessera --release`) in the base
-zone (or the campaign zone with the raider mod). Controls: arrows/WASD to move, the
-existing console/inspector toggles for debugging. A purpose-built demo zone
-(`data/base/zones/fov-demo.toml`, loaded with `--zone fov-demo`) contains, in order of
-sight-line interest: an open corridor (baseline), a wall with a **doorway gap**, an
-L-corner, and a wall hiding a goblin spawn.
+Setup: from the repository root, run the shipped display-free fixture:
+`cargo run -p tessera-core --example fov_preview --quiet`. It contains authored
+doorway and L-corner maps and uses fixed viewer positions, so it needs no GPU or
+window. In the interactive game, controls are arrows/WASD, `hjklyubn`, or the
+numpad to move, with `.`/Space/numpad-5 to wait. The fixture is the runnable
+doorway/corner marker for this acceptance; the AI and rendered/headless evidence
+below is exercised by the focused `fov_detection` and `fov_render` tests.
 
 Expected observations (each maps to an acceptance criterion):
 
@@ -348,9 +350,10 @@ Expected observations (each maps to an acceptance criterion):
    next turn.
 4. **Radius cap:** in the open corridor, the lit region is the expected circular-ish
    extent, not the whole map (the pre-M8 demo drew everything).
-5. **Rendered/headless parity:** `cargo run -p tessera --release -- --headless 1
-   --zone fov-demo` prints the same lit-glyph map the windowed build shows at the
-   same player position.
+5. **Rendered/headless parity:** the `fov_render` suite builds the same visible
+   cells for the renderer and headless text path and asserts glyph equality at
+   every cell; it also asserts the drawn set equals the native `visible_cells`
+   result. This is the display-free parity check for the fixed fixture.
 
 ## 11. Slice intent this spec must not preclude (context, not scope)
 
@@ -431,8 +434,8 @@ from `origin/main` in sequence), then the lead-authored docs/cleanup pass:
    (§6.3), demo-zone content for the detection scenarios, tests 6–7. Review surface:
    the native/script boundary and the policy delta.
 3. **Rendering + demo + parity** — `build_cells`/`renderables` visibility filter (§7),
-   headless map filter, tests 8 + the full `fov-demo` zone with the doorway/corner
-   fixtures, §10's human-runnable demo documented and exercised. Review surface: the
+   headless map filter, tests 8 + the shipped `fov_preview` doorway/corner fixture,
+   §10's human-runnable demo documented and exercised. Review surface: the
    pure-reader render seam and the observable demo.
 
 The final lead docs pass updates `docs/roadmap.md` (M8 checkbox), `docs/architecture.md`

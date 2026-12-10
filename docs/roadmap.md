@@ -16,7 +16,7 @@ Scripting: Luau via mlua. Desktop only. Native code owns primitives, invariants,
 - [x] **M6** Zones/chunks, cave worldgen, pathfinding, basic AI
   - M6 includes the playable demo: a goblin that wanders, chases within 10 tiles, and respawns; the player respawns at the start tile.
 - [x] **M7** Versioned saves, debug console, entity inspector
-- [ ] **M8** Field of view: recursive shadowcasting line of sight, player and AI visibility, FOV-based detection (replaces straight-line distance for detection); render the visible-tile set for the player, not detection logic alone.
+- [x] **M8 complete (2026-12-10):** recursive shadowcasting line of sight, per-entity native visible sets, FOV-based AI detection, and player rendering gated by the native visible-tile set. Native owns LOS, visible-set ordering, and queries; Luau owns detection policy and tuning. Rendered/headless parity and doorway/corner occlusion evidence are covered by focused tests and the runnable `fov_preview` demo.
 
 Execution order: M4, M6 (world slice and demo), M5 (mod loader), M7, M8. M8 may run in parallel with S1–S6; the slice starts after M8 in dependency order, while S1–S6 do not require waiting for FOV except where noted.
 
@@ -140,4 +140,4 @@ These choices remain explicit review questions rather than silent architecture d
 
 ## Status notes
 
-M5 is complete on the board and here. S2, S3, S4, and S4b are complete; M8 remains planned and deferred from M6. S4's v5 save/load path preserves progression state and render tiles, and its replay trace is byte-identical. S4b adds the native world-rendered game surface while retaining the headless acceptance path. M7 save/load render-tile preservation was addressed separately; any remaining save/render regression must be verified before S9–S11 rely on visual round trips.
+M5 is complete on the board and here. S2, S3, S4, S4b, and M8 are complete; M8 was deferred from M6 until native LOS, visible sets, FOV-based detection, and visible-only rendering were independently verified. S4's v5 save/load path preserves progression state and render tiles, and its replay trace is byte-identical. S4b adds the native world-rendered game surface while retaining the headless acceptance path. M7 save/load render-tile preservation was addressed separately; any remaining save/render regression must be verified before S9–S11 rely on visual round trips.

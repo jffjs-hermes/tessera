@@ -14,8 +14,8 @@ effects/status lifecycle, Shield Bash vertical slice) shipped. S1 (stats and der
 S2 (melee combat, gear, and Knight, including the phase-1 sim harness), S3 (Knight
 abilities/statuses, wind-ups, and the phase-2 harness), S4 (progression, character
 builds, save migration, and deterministic replay), and S4b (native world-rendered
-game UI shell) are complete. M8 (field of view) is the next milestone; S5–S6 remain
-planned per the roadmap.
+game UI shell), and M8 (native field of view, visible rendering, and FOV-based detection)
+are complete; S5–S6 remain planned per the roadmap.
 
 ## Run
 
@@ -120,6 +120,37 @@ produce the identical progression/build trace`. The console remains the human
 The interactive game surface is native world-rendered UI; egui remains limited to the
 development console and read-only inspector.
 
+## M8 field-of-view demo
+
+From the repository root, run the authored doorway/corner fixture:
+
+```sh
+cargo run -p tessera-core --example fov_preview --quiet
+```
+
+It is display-free and needs no GPU. The example uses fixed viewer positions;
+in the interactive game the controls are arrows/WASD, `hjklyubn`, or the
+numpad, with `.`/Space/numpad-5 to wait. The doorway frames show the far room
+occluded before the gap, both corridors visible while standing in the gap, and
+the far room visible from one cell past it. The corner frames show the far leg
+occluded until the viewer rounds the stub, including the accepted one-cell
+corner peek. Each frame reports a stable sorted visible-set prefix.
+
+The verified run on `origin/main` (`6f9f271`) reported 52/71/59 visible cells
+for the three doorway positions and 55/50 for the two corner positions; every
+frame printed `set is stable = true`. Rendered/headless parity and occluded
+AI detection are covered by:
+
+```sh
+cargo test -p tessera-core --test fov
+cargo test -p tessera --test fov_detection --test fov_render
+```
+
+Those suites passed 10 native occlusion tests, 6 detection/native-script
+reader tests, and 7 rendering/parity tests. Native owns LOS and visible sets;
+Luau owns detection policy and tuning. See [the M8 FOV flow diagram](docs/design/fov.md)
+and [the full M8 design and demo evidence](docs/specs/m8-fov.md).
+
 ## The demo cave
 
 The default demo loads a cave generated from `data/base/zones/start.toml`
@@ -164,7 +195,7 @@ Content lives in `data/base/`, which is meant to use the same format as mods.
 - **Determinism.** See [docs/determinism.md](docs/determinism.md).
 - **All content loads through `Vfs`** (directory now; zip/in-memory for mods and tests).
 
-See [docs/architecture.md](docs/architecture.md) for the full plan, [docs/design/](docs/design/README.md) for implementation diagrams, including the [native game UI](docs/design/ui.md), [S3 integration verification](docs/s3-integration-verification.md) for the shipped ability/status evidence, and [docs/roadmap.md](docs/roadmap.md) for milestone status. Content authors should start with [docs/blueprint-authoring.md](docs/blueprint-authoring.md) and [docs/best-practices.md](docs/best-practices.md).
+See [docs/architecture.md](docs/architecture.md) for the full plan, [docs/design/](docs/design/README.md) for implementation diagrams, including the [native game UI](docs/design/ui.md) and [M8 FOV flow](docs/design/fov.md), [S3 integration verification](docs/s3-integration-verification.md) for the shipped ability/status evidence, and [docs/roadmap.md](docs/roadmap.md) for milestone status. Content authors should start with [docs/blueprint-authoring.md](docs/blueprint-authoring.md) and [docs/best-practices.md](docs/best-practices.md).
 
 ## License
 
