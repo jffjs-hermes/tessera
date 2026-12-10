@@ -166,11 +166,10 @@ fn hud_cells(snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
     // panel's width, so a short bar (the usual case early on) can show the full
     // ability names instead of clipping them to the seven-slot width.
     let slots = snapshot.abilities.iter().take(SLOT_COUNT).count() as u32;
-    let slot_w = if slots == 0 {
-        SLOT_W
-    } else {
-        ((SCREEN_W - 2) / slots).min(SLOT_W * 2).max(SLOT_W)
-    };
+    let slot_w = (SCREEN_W - 2)
+        .checked_div(slots)
+        .map(|w| w.clamp(SLOT_W, SLOT_W * 2))
+        .unwrap_or(SLOT_W);
     for slot in snapshot.abilities.iter().take(SLOT_COUNT) {
         let x = 2 + slot.index as u32 * slot_w;
         let color = if slot.ready { TEXT } else { DIM };
