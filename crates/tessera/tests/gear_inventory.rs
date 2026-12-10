@@ -429,7 +429,7 @@ fn save_round_trip_preserves_gear_and_rejects_v2() {
     let saved_inventory = inventory(&sim, player);
     assert_eq!(saved_inventory.items, vec!["Item_MailBoots"]);
 
-    assert_eq!(SAVE_FORMAT_VERSION, 4, "the wind-up snapshot bump");
+    assert_eq!(SAVE_FORMAT_VERSION, 5, "the progression snapshot bump");
     let data = sim.save(&hooks).expect("save");
     let bytes = save_to_bytes(&data).expect("encode");
 
@@ -458,7 +458,7 @@ fn save_round_trip_preserves_gear_and_rejects_v2() {
     v2[4..8].copy_from_slice(&2u32.to_le_bytes());
     match load_from_bytes(&v2) {
         Err(tessera_core::save::SaveError::UnsupportedVersion { found, supported }) => {
-            assert_eq!((found, supported), (2, 4));
+            assert_eq!((found, supported), (2, 5));
         }
         other => panic!("expected UnsupportedVersion for a v2 save, got {other:?}"),
     }

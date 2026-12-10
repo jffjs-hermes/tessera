@@ -48,7 +48,9 @@ use crate::world::RenderTile;
 /// resumes exactly) and `StatusEffects` joins the whitelist (live instances
 /// keep their duration window, stack counter and payload value); v3 saves are
 /// rejected the same way.
-pub const SAVE_FORMAT_VERSION: u32 = 4;
+/// 4 → 5: `Progression` joins the whitelist as persistent build state
+/// (experience, unspent points, study accumulator); v4 saves are rejected.
+pub const SAVE_FORMAT_VERSION: u32 = 5;
 
 /// Four-byte magic that identifies a Tessera save file.
 const MAGIC: &[u8; 4] = b"TESS";
@@ -412,6 +414,31 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
             )])))
         },
         |v| typed_restore::<crate::abilities::Skills>(crate::abilities::PART_SKILLS, v),
+    );
+
+    // Progression bookkeeping: experience, unspent points and the study
+    // accumulator are persistent build state. The four-field flat table goes
+    // through the typed deserializer, so a negative value fails the load.
+    hooks.register(
+        crate::progression::PART_PROGRESSION,
+        |part| {
+            let p = part
+                .as_any()
+                .downcast_ref::<crate::progression::Progression>()
+                .ok_or_else(|| not_a(crate::progression::PART_PROGRESSION, "Progression"))?;
+            Ok(toml::Value::Table(toml::map::Map::from_iter([
+                ("xp".into(), toml::Value::Integer(p.xp)),
+                ("skill_points".into(), toml::Value::Integer(p.skill_points)),
+                ("attr_points".into(), toml::Value::Integer(p.attr_points)),
+                ("study_tenths".into(), toml::Value::Integer(p.study_tenths)),
+            ])))
+        },
+        |v| {
+            typed_restore::<crate::progression::Progression>(
+                crate::progression::PART_PROGRESSION,
+                v,
+            )
+        },
     );
 
     // The per-ability resource state: one pool per granted ability, keyed by
@@ -1333,7 +1360,7 @@ mod tests {
             Err(SaveError::UnsupportedVersion { found, supported }) => {
                 assert_eq!(found, 2);
                 assert_eq!(supported, SAVE_FORMAT_VERSION);
-                assert_eq!(supported, 4, "the constant is the named bump");
+                assert_eq!(supported, 5, "the constant is the named bump");
             }
             other => panic!("expected UnsupportedVersion for v2, got {other:?}"),
         }

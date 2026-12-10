@@ -514,7 +514,7 @@ fn save_round_trip_restores_and_resumes_a_pending_telegraph() {
     // Encode/decode the snapshot: the pending entry survives byte-for-byte.
     let bytes = save_to_bytes(&save_data_with(pending.clone(), 0)).expect("encode");
     let decoded = load_from_bytes(&bytes).expect("decode");
-    assert_eq!(decoded.version, 4);
+    assert_eq!(decoded.version, 5);
     assert_eq!(decoded.pending_windups, pending);
     assert_eq!(decoded.pending_windups[0].1.started_at, 0);
     assert_eq!(decoded.pending_windups[0].1.duration, 100);
@@ -570,7 +570,7 @@ fn a_previous_save_version_is_rejected() {
     patched[4..8].copy_from_slice(&3u32.to_le_bytes());
     match load_from_bytes(&patched) {
         Err(SaveError::UnsupportedVersion { found, supported }) => {
-            assert_eq!((found, supported), (3, 4));
+            assert_eq!((found, supported), (3, 5));
         }
         other => panic!("expected UnsupportedVersion, got {other:?}"),
     }

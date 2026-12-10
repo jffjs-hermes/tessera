@@ -138,6 +138,8 @@ impl World {
             .expect("gear part names are fixed and never collide");
         crate::combat::register_all(&mut registry)
             .expect("combat part names are fixed and never collide");
+        crate::progression::register_all(&mut registry)
+            .expect("progression part names are fixed and never collide");
         Self {
             library: Arc::new(RwLock::new(BlueprintLibrary::new())),
             registry,
@@ -601,7 +603,7 @@ parts.Abilities = { list = ["Ability_Ghost"] }
         // parts, and the `MarkBonus` mark-damage seam), the three native stat
         // parts (Attributes/Level/Bonuses), the four gear parts and the two
         // combat parts (Combat/Weapon) that `World::new` registers.
-        assert_eq!(w.registry.len(), 33);
+        assert_eq!(w.registry.len(), 37);
         for (id, storage) in w.registry.iter_storage() {
             assert!(
                 matches!(storage, StorageClass::Component | StorageClass::Dynamic),
@@ -639,7 +641,7 @@ parts.Abilities = { list = ["Ability_Ghost"] }
         assert!(matches!(err, PartError::DuplicatePartType(id) if id.as_str() == "Render"));
         // The original entry is intact (6 kind + 15 effect + 3 stat + 4 gear
         // + 2 combat parts are always registered by `World::new`).
-        assert_eq!(w.registry.len(), 32);
+        assert_eq!(w.registry.len(), 36);
         assert_eq!(
             w.registry.storage(&PartTypeId::new("Render")),
             Some(StorageClass::Component)

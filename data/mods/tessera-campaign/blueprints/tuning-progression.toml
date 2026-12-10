@@ -1,0 +1,11 @@
+# Progression pacing table for the campaign mod.
+#
+# The progression rules script and the native experience commit read this table
+# through the typed tuning view (integer-only values; a missing key is a load
+# error, never a silent zero). The values are the decided pacing review numbers:
+# six starting skill points (eight for Humans), 2 points per level through
+# level 10 and 3 from level 11, a 100-per-level experience step, one attribute
+# point per level with an extra point every fourth, and the fixed teacher tier
+# caps.
+[Tuning_Progression]
+parts.Tuning = { start_skill_points = 6, human_skill_point_bonus = 2, points_per_level_early = 2, points_per_level_late = 3, late_level_start = 11, xp_per_level_base = 100, level_cap = 20, study_stat = 0, study_stat_floor = 10, study_tenths_per_point = 1, attr_points_per_level = 1, attr_bonus_every = 4, attr_soft_cap = 20, attr_soft_cap_cost = 2, kill_xp_per_enemy_level = 50, grind_level_gap = 2, grind_xp_pct = 25, min_rank_cost = 1, first_rank_refund = 1, tome_max_rank = 2, teacher_tier_village = 2, teacher_tier_town = 3, teacher_tier_master = 4, teacher_tier_legendary = 5 }

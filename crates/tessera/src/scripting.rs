@@ -360,6 +360,17 @@ impl SimWorldAccess {
                     .collect(),
             );
         }
+        if let Some(p) = part
+            .as_any()
+            .downcast_ref::<tessera_core::progression::Progression>()
+        {
+            return Some(BTreeMap::from([
+                ("xp".to_string(), PartValue::Int(p.xp)),
+                ("skill_points".to_string(), PartValue::Int(p.skill_points)),
+                ("attr_points".to_string(), PartValue::Int(p.attr_points)),
+                ("study_tenths".to_string(), PartValue::Int(p.study_tenths)),
+            ]));
+        }
         if let Some(st) = part
             .as_any()
             .downcast_ref::<tessera_core::effects::StatusEffects>()
@@ -630,6 +641,18 @@ impl WorldAccess for SimWorldAccess {
                 })?;
             b.insert_part(e, id.clone(), Box::new(effective))
                 .map_err(|er| ScriptError::Internal(format!("set_part AbilityEffective: {er}")))?;
+            return Ok(());
+        }
+        // Progression bookkeeping: a scripted write replaces the whole part
+        // (bounded non-negative counters, fail closed). The native experience
+        // commit reads and writes the same typed part.
+        if name == tessera_core::progression::PART_PROGRESSION {
+            let progression = tessera_core::progression::Progression::from_fields(&fields)
+                .map_err(|msg| {
+                    ScriptError::Internal(format!("Progression write rejected: {msg}"))
+                })?;
+            b.insert_part(e, id.clone(), Box::new(progression))
+                .map_err(|er| ScriptError::Internal(format!("set_part Progression: {er}")))?;
             return Ok(());
         }
         // Skill ranks are build state: a scripted write replaces the whole rank
