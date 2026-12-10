@@ -1,0 +1,22 @@
+# Campaign races: the creation presets for the vertical slice.
+#
+# A race carries attribute adjustments, a starting skill-point bonus and
+# data-only trait ids (the trait effects land with the content that reads them).
+# Attribute keys are validated against the native attribute vocabulary at load;
+# the adjustments plus the class spreads stay inside the native [1, 30] bounds
+# by construction.
+
+[Race]
+parts.Race = { name = "Race", attribute_adjustments = {}, skill_points_bonus = 0, traits = [] }
+
+[Race_Human]
+inherits = "Race"
+parts.Race = { name = "Human", attribute_adjustments = {}, skill_points_bonus = 2, traits = [] }
+
+[Race_Elf]
+inherits = "Race"
+parts.Race = { name = "Elf", attribute_adjustments = { agility = 2, toughness = -1 }, skill_points_bonus = 0, traits = ["keen_sight", "forest_born"] }
+
+[Race_Dwarf]
+inherits = "Race"
+parts.Race = { name = "Dwarf", attribute_adjustments = { toughness = 2, agility = -1 }, skill_points_bonus = 0, traits = ["fire_resist", "poison_resist"] }

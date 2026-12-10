@@ -314,14 +314,158 @@ pub struct Class {
 }
 
 impl Class {
-    /// The discount this class gets on `skill` (0 for an off-class skill).
+    /// The discount this class gets on `skill` (0 for an off-class skill). The
+    /// class skill is part of the class's own list for pricing.
     pub fn discount_for(&self, skill: &str) -> i64 {
-        if self.skills.iter().any(|s| s == skill) {
+        if self.class_skill == skill || self.skills.iter().any(|s| s == skill) {
             self.discount_per_rank
         } else {
             0
         }
     }
+}
+
+/// The rank-I starting kit of a class preset: the class skill first, then every
+/// listed starting skill, in declared order, without duplicates.
+pub fn starting_skills(class: &Class) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in
+        std::iter::once(class.class_skill.as_str()).chain(class.skills.iter().map(String::as_str))
+    {
+        if id.is_empty() || out.iter().any(|known| known == id) {
+            continue;
+        }
+        out.push(id.to_string());
+    }
+    out
+}
+
+/// `parts.Tome`: a readable item that teaches a skill rank and/or grants
+/// skill points. Both fields are optional in effect: an empty `teaches` is a
+/// pure point tome, and `points = 0` is a pure teaching tome.
+pub const PART_TOME: &str = "Tome";
+
+/// `parts.Tome` payload. Load-time invariants: `points >= 0`; `rank` in
+/// `[1, MAX_RANK]` when a skill is taught (and `0` otherwise). The pacing cap
+/// on the taught rank (`tome_max_rank`) is a tuning value, checked when the
+/// tome is read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tome {
+    pub teaches: String,
+    pub rank: i64,
+    pub points: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTome {
+    #[serde(default)]
+    teaches: String,
+    #[serde(default)]
+    rank: i64,
+    #[serde(default)]
+    points: i64,
+}
+
+impl<'de> Deserialize<'de> for Tome {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawTome::deserialize(deserializer)?;
+        if raw.points < 0 {
+            return Err(D::Error::custom(format!(
+                "tome 'points' must be >= 0, found {}",
+                raw.points
+            )));
+        }
+        if !(0..=MAX_RANK).contains(&raw.rank) {
+            return Err(D::Error::custom(format!(
+                "tome 'rank' must be in [0, {MAX_RANK}], found {}",
+                raw.rank
+            )));
+        }
+        if raw.teaches.is_empty() && raw.rank != 0 {
+            return Err(D::Error::custom(
+                "a tome that teaches no skill must declare rank 0".to_string(),
+            ));
+        }
+        if !raw.teaches.is_empty() && raw.rank < 1 {
+            return Err(D::Error::custom(format!(
+                "tome teaching '{}' must declare a rank in [1, {MAX_RANK}]",
+                raw.teaches
+            )));
+        }
+        Ok(Tome {
+            teaches: raw.teaches,
+            rank: raw.rank,
+            points: raw.points,
+        })
+    }
+}
+
+impl Tome {
+    /// Whether the tome teaches a skill rank (as opposed to only points).
+    pub fn teaches_skill(&self) -> bool {
+        !self.teaches.is_empty()
+    }
+
+    /// Whether the tome grants skill points.
+    pub fn grants_points(&self) -> bool {
+        self.points > 0
+    }
+
+    /// Refuse a tome whose taught rank is above the pacing cap. This is the
+    /// load-time gate the console applies when it resolves the item blueprint;
+    /// a capped tome is unusable content, not a silently downgraded read.
+    pub fn check_rank_cap(&self, tuning: &ProgressionTuning) -> Result<(), String> {
+        if self.teaches_skill() && self.rank > tuning.tome_max_rank {
+            return Err(format!(
+                "tome teaches rank {} above the cap {}",
+                self.rank, tuning.tome_max_rank
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Read one blueprint part payload as a typed value (`None` when the
+/// blueprint or the part is missing, or the payload does not parse).
+pub fn blueprint_part<T>(library: &BlueprintLibrary, id: &str, part: &str) -> Option<T>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    let bp = library.get(id)?;
+    bp.part(part)?.clone().try_into::<T>().ok()
+}
+
+/// Read a blueprint's `parts.Class` payload.
+pub fn blueprint_class(library: &BlueprintLibrary, id: &str) -> Option<Class> {
+    blueprint_part(library, id, PART_CLASS)
+}
+
+/// Read a blueprint's `parts.Race` payload.
+pub fn blueprint_race(library: &BlueprintLibrary, id: &str) -> Option<Race> {
+    blueprint_part(library, id, PART_RACE)
+}
+
+/// Read a blueprint's `parts.Teacher` payload.
+pub fn blueprint_teacher(library: &BlueprintLibrary, id: &str) -> Option<Teacher> {
+    blueprint_part(library, id, PART_TEACHER)
+}
+
+/// Read a blueprint's `parts.Tome` payload.
+pub fn blueprint_tome(library: &BlueprintLibrary, id: &str) -> Option<Tome> {
+    blueprint_part(library, id, PART_TOME)
+}
+
+/// Read a blueprint's `parts.Skill` payload.
+pub fn blueprint_skill(library: &BlueprintLibrary, id: &str) -> Option<Skill> {
+    blueprint_part(library, id, crate::abilities::PART_SKILL)
+}
+
+/// Read a live entity's `parts.Tome` (None when absent).
+pub fn tome_of(broker: &crate::ecs::EntityBroker, entity: hecs::Entity) -> Option<Tome> {
+    broker
+        .typed_part::<Tome>(entity, &crate::ecs::PartTypeId::new(PART_TOME))
+        .cloned()
 }
 
 /// The typed view of the `Tuning_Progression` table. Every field is required:
@@ -641,6 +785,7 @@ pub fn register_all(registry: &mut PartRegistry) -> Result<(), crate::ecs::PartE
     crate::kinds::register::<Teacher>(registry, PART_TEACHER)?;
     crate::kinds::register::<Race>(registry, PART_RACE)?;
     crate::kinds::register::<Class>(registry, PART_CLASS)?;
+    crate::kinds::register::<Tome>(registry, PART_TOME)?;
     Ok(())
 }
 

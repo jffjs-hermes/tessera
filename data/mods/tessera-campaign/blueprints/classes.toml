@@ -27,6 +27,11 @@ parts.Bonuses = { damage_flat = 1 }
 # Raise Shield, Counterweight), Bulwark I (Armor Training, Stand Fast) and
 # Chivalry II (Challenge, Charge).
 parts.Skills = { ranks = { Skill_Blade = 2, Skill_ShieldCraft = 3, Skill_Bulwark = 1, Skill_Chivalry = 2 } }
+# The class preset the creation flow composes from: the starting kit (rank I on
+# each listed skill plus the class skill) and the per-rank discount the purchase
+# price subtracts. The reference rank table above is the level-3 build data and
+# stays untouched; creation is a runtime composition over the blueprint.
+parts.Class = { name = "Knight", class_skill = "Skill_Chivalry", skills = ["Skill_Blade", "Skill_ShieldCraft", "Skill_Bulwark"], discount_per_rank = 1 }
 parts.Abilities = { list = ["Ability_Swordsmanship", "Ability_Riposte", "Ability_PointThrust", "Ability_ShieldTraining", "Ability_ShieldBash", "Ability_RaiseShield", "Ability_Counterweight", "Ability_ArmorTraining", "Ability_StandFast", "Ability_Challenge", "Ability_Charge"] }
 parts.Equipment = { main_hand = "Item_Longsword", off_hand = "Item_RoundShield", head = "Item_HalfHelm", body = "Item_MailHauberk", arms = "Item_MailSleeves", legs = "Item_MailBoots" }
 # The resolved wielded profile the attack resolver reads. Equipment holds the

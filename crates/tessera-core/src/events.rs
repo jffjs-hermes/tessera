@@ -936,6 +936,7 @@ impl Event for Xp {
             return;
         };
         let crossings = progression.award_xp(level, self.amount, &ctx.progression_tuning);
+        let crossed = !crossings.is_empty();
         {
             let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
             let _ = broker.insert_part(
@@ -959,6 +960,14 @@ impl Event for Xp {
                 target: self.target,
                 old_level,
                 new_level,
+            });
+        }
+        // A level write is a derived-stat dirtying write: the level terms in the
+        // stat formulas only move when the cache is recomputed (the same
+        // `RecomputeDerived` dispatch every other part write uses).
+        if crossed {
+            let _ = ctx.dispatch(crate::events::RecomputeDerived {
+                entity: self.target,
             });
         }
     }

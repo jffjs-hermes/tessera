@@ -6,3 +6,7 @@
 "creature.humanoid" = { glyph = "h", fg = "#c8a060" }
 "creature.goblin"   = { glyph = "g", fg = "#60c060" }
 "creature.zapper"   = { glyph = "g", fg = "#60c060" }
+"npc.teacher.blade"   = { glyph = "T", fg = "#e0c060" }
+"npc.teacher.shield"  = { glyph = "T", fg = "#e0c060" }
+"npc.teacher.bulwark" = { glyph = "T", fg = "#e0c060" }
+"npc.teacher.chivalry" = { glyph = "T", fg = "#e0c060" }
