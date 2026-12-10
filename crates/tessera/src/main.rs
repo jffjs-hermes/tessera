@@ -787,8 +787,7 @@ fn main() -> anyhow::Result<()> {
         let results = tessera::sim_run::run_batch(&pack, &scenario, &build, args.runs, args.seed)
             .with_context(|| format!("running scenario {}", scenario.id))?;
         let summary = tessera::SimSummary::from_runs(&results);
-        let text =
-            tessera::sim_run::report_json(&results, &summary, &build.build.policy, args.seed);
+        let text = tessera::sim_run::report_json_build(&results, &summary, &build, args.seed);
         match &args.out {
             Some(path) => {
                 std::fs::write(path, &text)

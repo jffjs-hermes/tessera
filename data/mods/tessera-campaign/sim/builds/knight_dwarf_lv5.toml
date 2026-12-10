@@ -1,0 +1,15 @@
+# A level-5 Dwarf Knight build: the race preset is applied at creation, the
+# level is reached through the experience threshold path, and the listed
+# purchases fund the final ranks at the class-discounted price. The runner
+# echoes this section verbatim in the report, so a run is a pure function of
+# the seed and this build state.
+[build]
+id = "knight_dwarf_lv5"
+blueprint = "Knight"
+policy = "sim/policies/knight_expert.luau"
+
+[build.progression]
+race = "Race_Dwarf"
+level = 5
+ranks = { Skill_Blade = 3, Skill_ShieldCraft = 3, Skill_Bulwark = 1, Skill_Chivalry = 2 }
+spent = [["Skill_Blade", 2], ["Skill_Blade", 3], ["Skill_ShieldCraft", 2], ["Skill_ShieldCraft", 3], ["Skill_Chivalry", 2]]
