@@ -34,6 +34,8 @@ use tessera_core::world::{RenderTile, World};
 use tessera_core::zone::{Zone, load_zones};
 use tessera_render::atlas::Atlas;
 use tessera_render::{Cell, Renderer};
+use ui::dialog as ui_dialog;
+use ui::state::{self as ui_state, StepCtx, UiEffect, UiKey, UiState};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, WindowEvent};
@@ -66,6 +68,9 @@ struct Args {
     /// Print one composed screen frame as text, after this many wait actions,
     /// and exit (`--ui-frame [n]`, default 1).
     ui_frame: Option<u32>,
+    /// Which panel the `--ui-frame` dump opens (`--ui-panel <name>`): title,
+    /// pause, inventory, sheet, creation or saves. Absent dumps plain play.
+    ui_panel: Option<String>,
     /// Save directory for `save`/`load` console commands and `--load`
     /// (`--save-dir <dir>`, default `./saves`).
     save_dir: PathBuf,
@@ -94,6 +99,7 @@ fn parse_args() -> Result<Args> {
     let mut frames = None;
     let mut headless = None;
     let mut ui_frame = None;
+    let mut ui_panel = None;
     let mut save_dir = PathBuf::from("saves");
     let mut load = None;
     let mut exec = Vec::new();
@@ -122,6 +128,15 @@ fn parse_args() -> Result<Args> {
             "--ui-frame" => {
                 ui_frame = Some(it.next().context("--ui-frame needs a number")?.parse()?)
             }
+            "--ui-panel" => {
+                ui_panel = Some(
+                    it.next()
+                        .context(
+                            "--ui-panel needs a name (title|pause|inventory|sheet|creation|saves)",
+                        )?
+                        .to_string(),
+                )
+            }
             "--sim" => {
                 sim = Some(
                     it.next()
@@ -144,6 +159,8 @@ fn parse_args() -> Result<Args> {
                      `--headless <n>`: run n scripted actions with no window, print final map + event log, exit 0.\n\
                      `--ui-frame <n>`: run n waits, print the composed screen frame\n\
                      (world viewport + bottom HUD panel + right message log) as text, exit 0.\n\
+                     `--ui-panel <name>`: open one panel in the `--ui-frame` dump\n\
+                     (title|pause|inventory|sheet|creation|saves).\n\
                      The headless script includes one Bash step, so the event log shows the\n\
                      declarative ability path in order: UseAbility -> TakeDamage(blunt) -> ApplyStatus.\n\
                      The stats pipeline also logs EVENT RecomputeDerived: once per stat-ful entity\n\
@@ -172,6 +189,7 @@ fn parse_args() -> Result<Args> {
         frames,
         headless,
         ui_frame,
+        ui_panel,
         save_dir,
         load,
         exec,
@@ -544,6 +562,12 @@ struct App {
     _watcher: Option<notify::RecommendedWatcher>,
     content: Content,
     sim: Sim,
+    /// The resolved zone, kept so New Game can rebuild the start state.
+    zone: Zone,
+    /// The UI state machine (title at boot; Play once the game starts).
+    ui: UiState,
+    /// The save names the continue list offers, newest first.
+    saves: Vec<String>,
     frames_drawn: u32,
     atlas_dirty: bool,
     /// Windowed devtools overlay (console panel + entity inspector).
@@ -553,11 +577,96 @@ struct App {
     devtools: Option<devtools::Devtools>,
 }
 
+/// The key token the UI state machine understands for one pressed key. Movement,
+/// wait, Zap and Bash come from the same [`key_to_action`] mapping the simulation
+/// has always used, so no binding changed; the panel keys are added on top.
+fn ui_key(physical: PhysicalKey, logical: &Key) -> Option<UiKey> {
+    if let Some(action) = key_to_action(physical, logical) {
+        return Some(match action {
+            PlayerAction::Move { dx, dy } => UiKey::Move(dx, dy),
+            PlayerAction::Wait => UiKey::Wait,
+            PlayerAction::Zap => UiKey::Zap,
+            PlayerAction::Bash => UiKey::Bash,
+        });
+    }
+    match physical {
+        PhysicalKey::Code(KeyCode::NumpadEnter) | PhysicalKey::Code(KeyCode::Enter) => {
+            return Some(UiKey::Confirm);
+        }
+        _ => {}
+    }
+    match logical {
+        Key::Named(NamedKey::Escape) => Some(UiKey::Cancel),
+        Key::Named(NamedKey::Enter) => Some(UiKey::Confirm),
+        Key::Character(c) => match c.as_str() {
+            "r" => Some(UiKey::Unequip),
+            "i" => Some(UiKey::OpenInventory),
+            "p" => Some(UiKey::OpenSheet),
+            other if other.len() == 1 => {
+                let ch = other.chars().next()?;
+                if ch.is_ascii_digit() && ch != '0' {
+                    Some(UiKey::Digit(ch as u8 - b'0'))
+                } else {
+                    ui_state::translate(other)
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl App {
+    /// Refresh the cached save names from the save directory.
+    fn refresh_saves(&mut self) {
+        self.saves = tessera_core::save::list_saves(&self.args.save_dir)
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+    }
+
+    /// The state machine's context: the creation lists and the inventory rows,
+    /// built from the same read seams the panels draw from.
+    fn step_ctx(&self) -> StepCtx {
+        let gear = ui_dialog::gear_rows(&self.sim, &self.content.world);
+        StepCtx {
+            classes: ui_dialog::class_ids(&self.content.world),
+            races: ui_dialog::race_options(&self.content.world),
+            equipped: gear.equipped.iter().map(|row| row.slot.clone()).collect(),
+            pack: gear.pack.iter().map(|row| row.item.clone()).collect(),
+            saves: self.saves.clone(),
+        }
+    }
+
+    /// The item whose inspect detail is open, when the inventory panel has one.
+    fn selected_pack_item(&self) -> Option<String> {
+        let UiState::Dialog(dialog) = &self.ui else {
+            return None;
+        };
+        if dialog.kind != ui_state::PanelKind::Inventory || !dialog.detail {
+            return None;
+        }
+        let gear = ui_dialog::gear_rows(&self.sim, &self.content.world);
+        let index = dialog.selection.checked_sub(gear.equipped.len())?;
+        gear.pack.get(index).map(|row| row.item.clone())
+    }
+
+    /// Build the panel contents for the current state.
+    fn dialog_data(&self) -> ui_dialog::DialogData {
+        let selected = self.selected_pack_item();
+        ui_dialog::data(
+            &self.sim,
+            &self.content.world,
+            self.saves.clone(),
+            selected.as_deref(),
+        )
+    }
+
     /// Build the draw cells by reading sim + map state only (pure reader). It
     /// never dispatches events and never mutates sim state: the world viewport
-    /// cells keep their coordinates, and the UI shell composes the HUD panel
-    /// and message-log column around them from one owned snapshot.
+    /// cells keep their coordinates, the UI shell composes the HUD panel and
+    /// message-log column around them from one owned snapshot, and an open
+    /// panel is drawn over the frame.
     fn build_cells(&self) -> Vec<Cell> {
         let targets = self.sim.renderables();
         let world = sim::build_cells_at(
@@ -568,7 +677,92 @@ impl App {
             (0, 0),
         );
         let snapshot = ui::snapshot::build(&self.sim, &self.content.world);
-        ui::shell::compose(&world, &snapshot, &self.content.atlas)
+        match ui::dialog::view(&self.ui, &self.dialog_data()) {
+            Some(view) => {
+                ui::shell::compose_with_panel(&world, &snapshot, &view, &self.content.atlas)
+            }
+            None => ui::shell::compose(&world, &snapshot, &self.content.atlas),
+        }
+    }
+
+    /// Resolve one UI key: advance the state machine and perform its effects.
+    fn step_ui(&mut self, key: UiKey, el: &ActiveEventLoop) {
+        let step = ui_state::step(&self.ui, key, &self.step_ctx());
+        self.ui = step.state;
+        for effect in step.effects {
+            match effect {
+                UiEffect::Player(action) => {
+                    if let Err(e) = self.sim.submit_action(action) {
+                        tracing::warn!("submit_action failed: {e:#}");
+                    }
+                }
+                UiEffect::Command(command) => self.run_console(command),
+                UiEffect::NewGame => self.new_game(),
+                UiEffect::Message(line) => self.sim.log_push(line),
+                UiEffect::Quit => el.exit(),
+            }
+        }
+        self.refresh_title();
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Run one console command through the dev console's own executor — the same
+    /// code path the `--exec` flag and the console panel use — and put its result
+    /// in the message log so a menu action stays observable.
+    fn run_console(&mut self, command: console::ConsoleCommand) {
+        let ctx = ConsoleContext {
+            world: &self.content.world,
+            save_hooks: &self.content.save_hooks,
+            save_dir: &self.args.save_dir,
+        };
+        match console::execute(&mut self.sim, &ctx, command) {
+            ConsoleOutcome::Ok(text) => {
+                for line in text.lines() {
+                    self.sim.log_push(line.to_string());
+                }
+            }
+            ConsoleOutcome::Err(e) => self.sim.log_push(format!("error: {e}")),
+            ConsoleOutcome::ReloadWorld => {
+                // A loaded save replaces the live state: return to play and
+                // re-read the save list (a load can change what is on disk).
+                self.ui = UiState::Play;
+                self.refresh_saves();
+            }
+        }
+    }
+
+    /// Rebuild the zone's start state for New Game: reset the shared broker in
+    /// place (so the script bridge keeps observing one broker) and re-run the
+    /// deterministic zone-start spawn.
+    fn new_game(&mut self) {
+        {
+            let mut broker = self
+                .content
+                .broker
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            *broker = EntityBroker::new();
+        }
+        match build_sim(&self.content, &self.zone) {
+            Ok(sim) => {
+                self.sim = sim;
+                self.sim.log_push("new game".to_string());
+            }
+            Err(e) => tracing::warn!("new game failed: {e:#}"),
+        }
+    }
+
+    /// The one-line status readout in the window title.
+    fn refresh_title(&self) {
+        if let Some(w) = &self.window {
+            w.set_title(&format!(
+                "Tessera  hp={}  turn={}",
+                self.sim.player_health(),
+                self.sim.player_turns_public()
+            ));
+        }
     }
 
     /// Hot reload (script + blueprint + tileset): rebuild the whole content
@@ -675,28 +869,12 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
-                // Arrows / WASD / hjklyubn and the numpad (all eight directions,
-                // physical codes so NumLock state doesn't matter) map to a Move;
-                // `.` / Space / numpad 5 map to Wait; `e` is Zap. The action is
-                // submitted to the sim, which runs the scheduler until the
-                // player's turn and dispatches the event.
-                if event.logical_key == Key::Named(NamedKey::Escape) {
-                    return el.exit();
-                }
-                let action = key_to_action(event.physical_key, &event.logical_key);
-                if let Some(action) = action {
-                    if let Err(e) = self.sim.submit_action(action) {
-                        tracing::warn!("submit_action failed: {e:#}");
-                    }
-                    // One-line HP status readout (visible in the title bar).
-                    if let Some(w) = &self.window {
-                        w.set_title(&format!(
-                            "Tessera  hp={}  turn={}",
-                            self.sim.player_health(),
-                            self.sim.player_turns_public()
-                        ));
-                        w.request_redraw();
-                    }
+                // The UI state machine owns every key from here: movement /
+                // wait / Zap / Bash still reach the sim while playing, dialogs
+                // capture the rest, and the menus quit or reload through the
+                // console seams.
+                if let Some(key) = ui_key(event.physical_key, &event.logical_key) {
+                    self.step_ui(key, el);
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -857,17 +1035,54 @@ fn main() -> anyhow::Result<()> {
 
     // Headless screen-frame dump: compose the same frame the desktop build
     // draws — world viewport, HUD panel and message log — and print it as text,
-    // so the layout is inspectable without a window.
+    // so the layout is inspectable without a window. `--ui-panel` opens one of
+    // the panels first so the menus are inspectable the same way.
     if let Some(waits) = args.ui_frame {
         let mut sim = build_sim(&content, zone)?;
+        // The same startup hooks the headless and windowed paths run, so a
+        // dumped frame can show the state `--exec`/`--load` set up.
+        startup_console(&mut sim, &content, &args);
         for _ in 0..waits {
             sim.submit_action(PlayerAction::Wait)?;
         }
+        let ui_state = match args.ui_panel.as_deref() {
+            None => UiState::Play,
+            Some("play") => UiState::Play,
+            Some("title") => UiState::title(),
+            Some("pause") => UiState::Pause { selection: 0 },
+            Some("inventory") => UiState::Dialog(ui_state::Dialog::new(
+                ui_state::PanelKind::Inventory,
+                ui_state::Back::Play,
+            )),
+            Some("sheet") => UiState::Dialog(ui_state::Dialog::new(
+                ui_state::PanelKind::Sheet,
+                ui_state::Back::Play,
+            )),
+            Some("creation") => UiState::Dialog(ui_state::Dialog::new(
+                ui_state::PanelKind::Creation,
+                ui_state::Back::Play,
+            )),
+            Some("saves") => UiState::Dialog(ui_state::Dialog::new(
+                ui_state::PanelKind::SaveList,
+                ui_state::Back::Play,
+            )),
+            Some(other) => anyhow::bail!(
+                "--ui-panel {other:?}: expected title|pause|inventory|sheet|creation|saves"
+            ),
+        };
         let targets = sim.renderables();
         let world =
             sim::build_cells_at(sim.map(), &content.tiles, &content.atlas, &targets, (0, 0));
         let snap = ui::snapshot::build(&sim, &content.world);
-        let frame = ui::shell::compose(&world, &snap, &content.atlas);
+        let saves: Vec<String> = tessera_core::save::list_saves(&args.save_dir)
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        let dialog_data = ui_dialog::data(&sim, &content.world, saves, None);
+        let frame = match ui::dialog::view(&ui_state, &dialog_data) {
+            Some(view) => ui::shell::compose_with_panel(&world, &snap, &view, &content.atlas),
+            None => ui::shell::compose(&world, &snap, &content.atlas),
+        };
         let mut rows =
             vec![vec![' '; ui::layout::SCREEN_W as usize]; ui::layout::SCREEN_H as usize];
         for cell in &frame {
@@ -878,8 +1093,11 @@ fn main() -> anyhow::Result<()> {
             println!("{}", row.into_iter().collect::<String>().trim_end());
         }
         println!(
-            "ui-frame hp={} turn={} clock={}",
-            snap.player.hp, snap.player_turns, snap.clock
+            "ui-frame hp={} turn={} clock={} panel={}",
+            snap.player.hp,
+            snap.player_turns,
+            snap.clock,
+            args.ui_panel.as_deref().unwrap_or("play")
         );
         return Ok(());
     }
@@ -976,11 +1194,15 @@ fn main() -> anyhow::Result<()> {
         _watcher: watcher,
         content,
         sim,
+        zone: zone.clone(),
+        ui: UiState::title(),
+        saves: Vec::new(),
         frames_drawn: 0,
         atlas_dirty: true,
         #[cfg(feature = "devtools")]
         devtools: None,
     };
+    app.refresh_saves();
     event_loop.run_app(&mut app)?;
     Ok(())
 }
