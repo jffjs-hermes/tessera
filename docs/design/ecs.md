@@ -15,6 +15,9 @@ flowchart LR
     Parts --> Status["effects::StatusEffects\nstacked live instances"]
     Parts --> Ability["AbilityResources\ncharges / cooldowns"]
     Parts --> Equipment["items::Equipment / Inventory\npersistent item state"]
+    Parts --> Progression["progression::Progression\nXP / points / study"]
+    Parts --> Teacher["progression::Teacher\nteaching caps"]
+    Parts --> Tome["progression::Tome\nreadable grants"]
     Parts --> Combat["combat::Combat\nrebuilt combat cache"]
     Broker --> Alive["live entities\nhecs::Entity ids"]
     Alive --> Hot["content hot reload\nnew loads / patches affect future spawns"]
@@ -28,10 +31,11 @@ flowchart LR
     Restore --> Scheduler
     Restore --> Rebuild["RecomputeDerived\nrebuild cache after load"]
     Restore --> Pending["PendingAction\nrestore or cancel wind-up"]
+    Restore --> Build["build decisions\nclass / race / skills"]
     Rebuild --> Derived
     Restore --> Handlers["re-register native/script handlers\n wiring is not serialized"]
     Broker --> Despawn["despawn"]
     Despawn --> Scheduler
 ```
 
-**Legend:** `PartMap` is the dynamic per-entity store alongside the native `hecs` world; there is no generic `StatusStore` facade. `Attributes`, `Level`, `Bonuses`, `Equipment`, `Inventory`, status instances, ability resources, and the active wind-up state are persistent where their save hooks require it; `Derived` and `Combat` are cached read models rebuilt after restore. Save migration preserves deterministic scheduler/RNG state and validates the pack's `zone_id`.
+**Legend:** `PartMap` is the dynamic per-entity store alongside the native `hecs` world; there is no generic `StatusStore` facade. `Attributes`, `Level`, `Bonuses`, `Progression`, `Equipment`, `Inventory`, status instances, ability resources, and the active wind-up state are persistent where their save hooks require it; `Teacher` and `Tome` are blueprint/content parts, while `Derived` and `Combat` are cached read models rebuilt after restore. Save migration preserves deterministic scheduler/RNG state, build decisions and render tiles, and validates the pack's `zone_id`.

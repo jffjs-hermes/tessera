@@ -4,7 +4,7 @@ Events are plain typed structs. Native handlers and script handlers enter the sa
 
 ```mermaid
 flowchart TD
-    Source["Scheduler / native part / ScriptBridge"] --> Event["typed Event\nMove, Attack, UseAbility, PendingAction,\nStatusApplied/Expired, TakeDamage, Death"]
+    Source["Scheduler / native part / ScriptBridge"] --> Event["typed Event\nMove, Attack, UseAbility, PendingAction,\nLevelUp, SkillLearned, StatusApplied/Expired,\nTakeDamage, Death"]
     Event --> Validate["Event::validate"]
     Validate --> Dispatch["SimContext::dispatch"]
     Dispatch --> Snapshot["snapshot handler list"]
@@ -23,6 +23,7 @@ flowchart TD
     Bus["EventBus\nBTreeMap ordered\nEARLY / NORMAL / LATE"] --> Dispatch
     Scheduler["Scheduler::take_turn"] --> Source
     Effects["effects.rs\nStatusEffects / Charges / wind-ups"] --> Source
+    Progression["progression.rs\nXP, level, rank validation"] --> Source
     Combat["combat.rs\nfixed-order integer resolution"] --> Source
     Dirty["dirtying part/status changes"] --> Source
     Broker["EntityBroker / PartMap"] --> Context
@@ -32,4 +33,4 @@ flowchart TD
     Guard --> Dispatch
 ```
 
-**Legend:** lower priority values run first; registration sequence breaks ties deterministically. Mutators may modify payloads or cancel; observers run after the mutator phase and cannot cancel. Dirtying changes enqueue `RecomputeDerived`; its script handler writes formula bases and the native finalize seam applies modifiers and clamps to the cache. Re-entrant pairs and excessive nesting return errors rather than panicking.
+**Legend:** lower priority values run first; registration sequence breaks ties deterministically. Mutators may modify payloads or cancel; observers run after the mutator phase and cannot cancel. Dirtying changes enqueue `RecomputeDerived`; its script handler writes formula bases and the native finalize seam applies modifiers and clamps to the cache. Progression dispatches validated `LevelUp` and `SkillLearned` events after committing points/ranks; Luau computes costs and unlock policy, while native rejects invalid balances and caps. Re-entrant pairs and excessive nesting return errors rather than panicking.
