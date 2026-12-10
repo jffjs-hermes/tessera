@@ -169,7 +169,15 @@ mod tests {
         assert_eq!(cells[0].glyph, a.slot('a'));
         assert_eq!(cells[4].glyph, a.slot('e'));
         // Near the right edge the screen bound wins over max_chars.
-        let edge = text_line(102, 0, 10, "abc", TEXT, PANEL_BG, &a);
+        let edge = text_line(
+            crate::ui::layout::SCREEN_W - 2,
+            0,
+            10,
+            "abc",
+            TEXT,
+            PANEL_BG,
+            &a,
+        );
         assert_eq!(edge.len(), 2);
     }
 

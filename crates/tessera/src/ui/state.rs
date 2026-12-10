@@ -225,7 +225,7 @@ pub enum UiEffect {
     NewGame,
     /// Put this line in the message log (a menu result stays observable).
     Message(String),
-    /// Leave the process (the Quit item, and Esc on the title screen).
+    /// Leave the process (a menu's Quit row, and Esc on the title screen).
     Quit,
 }
 
@@ -365,7 +365,10 @@ fn pause_step(selection: usize, key: UiKey) -> Step {
                     UiEffect::Message("unsaved turns since last save are lost".to_string()),
                 ],
             ),
-            _ => Step::keep(UiState::Pause { selection }),
+            // The last row is Quit: the same effect title Quit and the title
+            // screen's Esc produce, so the caller's one exit path serves all
+            // three. Exactly one effect — nothing is submitted to the sim.
+            _ => Step::new(UiState::Pause { selection }, vec![UiEffect::Quit]),
         },
         _ => Step::keep(UiState::Pause { selection }),
     }
@@ -776,6 +779,27 @@ mod tests {
             }
             other => panic!("expected the creation screen, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_pause_menu_quit_row_quits_and_resume_does_not() {
+        let c = ctx();
+        let pause = UiState::Pause { selection: 0 };
+        // Resume (row 0) returns to play without leaving the process.
+        let step = run(&pause, UiKey::Confirm, &c);
+        assert_eq!(step.state, UiState::Play);
+        assert!(step.effects.is_empty());
+        // The last row is Quit: exactly one Quit effect, no turn, no message.
+        let quit = UiState::Pause {
+            selection: PAUSE_ITEMS.len() - 1,
+        };
+        assert_eq!(PAUSE_ITEMS[PAUSE_ITEMS.len() - 1], "Quit");
+        let step = run(&quit, UiKey::Confirm, &c);
+        assert_eq!(step.effects, vec![UiEffect::Quit]);
+        assert_eq!(
+            step.state, quit,
+            "the menu stays where it was on the way out"
+        );
     }
 
     #[test]

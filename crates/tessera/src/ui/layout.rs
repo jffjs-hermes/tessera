@@ -10,7 +10,13 @@ pub const WORLD_W: u32 = 80;
 pub const WORLD_H: u32 = 50;
 
 /// The message-log column: always visible to the right of the world viewport.
-pub const LOG_W: u32 = 24;
+///
+/// The column is 34 cells wide, so its bordered interior is a 32-cell text
+/// width — the approved readable band (32..=36) that leaves the 80-cell world
+/// viewport untouched. Widening the column widens the whole screen grid
+/// (`SCREEN_W`); the renderer scales that grid to the window, so no other
+/// number has to move with it.
+pub const LOG_W: u32 = 34;
 pub const LOG_X: u32 = WORLD_W;
 
 /// The bottom panel: HUD readouts on its first two rows, ability slots below.
@@ -84,6 +90,19 @@ mod tests {
         let area =
             WORLD_RECT.w * WORLD_RECT.h + LOG_RECT.w * LOG_RECT.h + PANEL_RECT.w * PANEL_RECT.h;
         assert_eq!(area, SCREEN_W * SCREEN_H);
+    }
+
+    #[test]
+    fn the_log_column_keeps_the_approved_readable_width() {
+        // The approved band is a 32-36 cell column; the world viewport keeps
+        // its own width, so only the total screen width changes.
+        assert!(
+            (32..=36).contains(&LOG_W),
+            "log column width {LOG_W} is outside the readable 32-36 band"
+        );
+        assert_eq!(WORLD_W, 80, "the world viewport keeps its 80-cell width");
+        assert_eq!(LOG_RECT.inner().w, 32, "the log's text width");
+        assert_eq!(LOG_RECT.inner().h + 2, LOG_RECT.h, "the border is not text");
     }
 
     #[test]
