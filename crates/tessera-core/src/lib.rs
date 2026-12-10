@@ -13,6 +13,7 @@ pub mod events;
 pub mod items;
 pub mod kinds;
 pub mod path;
+pub mod progression;
 pub mod recompute;
 pub mod rng;
 pub mod save;

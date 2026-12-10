@@ -12,22 +12,22 @@ parts.Skill = { name = "Skill", family = "martial" }
 
 [Skill_Blade]
 inherits = "Skill"
-parts.Skill = { name = "Blade", family = "martial", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 4 }, { rank = 5, cost = 5 }], grants = [{ rank = 1, abilities = ["Ability_Swordsmanship", "Ability_Riposte"] }, { rank = 2, abilities = ["Ability_PointThrust"] }, { rank = 3, abilities = ["Ability_SweepingCut"] }, { rank = 4, abilities = ["Ability_PerfectCounter"] }] }
+parts.Skill = { name = "Blade", family = "martial", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 5 }, { rank = 5, cost = 8 }], grants = [{ rank = 1, abilities = ["Ability_Swordsmanship", "Ability_Riposte"] }, { rank = 2, abilities = ["Ability_PointThrust"] }, { rank = 3, abilities = ["Ability_SweepingCut"] }, { rank = 4, abilities = ["Ability_PerfectCounter"] }] }
 
 [Skill_ShieldCraft]
 inherits = "Skill"
-parts.Skill = { name = "Shield Craft", family = "martial", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 4 }, { rank = 5, cost = 5 }], grants = [{ rank = 1, abilities = ["Ability_ShieldTraining", "Ability_ShieldBash"] }, { rank = 2, abilities = ["Ability_RaiseShield"] }, { rank = 3, abilities = ["Ability_Counterweight"] }, { rank = 5, abilities = ["Ability_Unbreakable"] }] }
+parts.Skill = { name = "Shield Craft", family = "martial", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 5 }, { rank = 5, cost = 8 }], grants = [{ rank = 1, abilities = ["Ability_ShieldTraining", "Ability_ShieldBash"] }, { rank = 2, abilities = ["Ability_RaiseShield"] }, { rank = 3, abilities = ["Ability_Counterweight"] }, { rank = 5, abilities = ["Ability_Unbreakable"] }] }
 
 # Bulwark: armor resilience. Rank I is the armor-load mitigation and the
 # planted-shield stance, II the heavier plating, III flat damage reduction,
 # IV the doorway bonus plus elemental tempering, V the armor-penalty removal.
 [Skill_Bulwark]
 inherits = "Skill"
-parts.Skill = { name = "Bulwark", family = "martial", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 4 }, { rank = 5, cost = 5 }], grants = [{ rank = 1, abilities = ["Ability_ArmorTraining", "Ability_StandFast"] }, { rank = 2, abilities = ["Ability_HeavyPlating"] }, { rank = 3, abilities = ["Ability_DamageThreshold"] }, { rank = 4, abilities = ["Ability_HoldTheDoor", "Ability_TemperedSteel"] }, { rank = 5, abilities = ["Ability_Juggernaut"] }] }
+parts.Skill = { name = "Bulwark", family = "martial", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 5 }, { rank = 5, cost = 8 }], grants = [{ rank = 1, abilities = ["Ability_ArmorTraining", "Ability_StandFast"] }, { rank = 2, abilities = ["Ability_HeavyPlating"] }, { rank = 3, abilities = ["Ability_DamageThreshold"] }, { rank = 4, abilities = ["Ability_HoldTheDoor", "Ability_TemperedSteel"] }, { rank = 5, abilities = ["Ability_Juggernaut"] }] }
 
 # Chivalry: the leader's line. Rank I marks a foe, II charges the line, III
 # the steadfast window, IV rallying presence (the Charge cooldown step and the
 # all-in-view mark), V the last-stand floor.
 [Skill_Chivalry]
 inherits = "Skill"
-parts.Skill = { name = "Chivalry", family = "martial", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 4 }, { rank = 5, cost = 5 }], grants = [{ rank = 1, abilities = ["Ability_Challenge"] }, { rank = 2, abilities = ["Ability_Charge"] }, { rank = 3, abilities = ["Ability_Steadfast"] }, { rank = 4, abilities = ["Ability_RallyingPresence"] }, { rank = 5, abilities = ["Ability_LastStand"] }] }
+parts.Skill = { name = "Chivalry", family = "martial", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 5 }, { rank = 5, cost = 8 }], grants = [{ rank = 1, abilities = ["Ability_Challenge"] }, { rank = 2, abilities = ["Ability_Charge"] }, { rank = 3, abilities = ["Ability_Steadfast"] }, { rank = 4, abilities = ["Ability_RallyingPresence"] }, { rank = 5, abilities = ["Ability_LastStand"] }] }

@@ -479,6 +479,18 @@ impl ScriptHost {
             ]),
         );
         writable_native.insert("Level".to_string(), BTreeSet::from(["level".to_string()]));
+        // Progression bookkeeping: the level-up rules handler owns the grant
+        // amounts, so its four counters are script-writable (the native commit
+        // validates the non-negative invariant on the applied write).
+        writable_native.insert(
+            "Progression".to_string(),
+            BTreeSet::from([
+                "xp".to_string(),
+                "skill_points".to_string(),
+                "attr_points".to_string(),
+                "study_tenths".to_string(),
+            ]),
+        );
         Self {
             lua: None,
             counter: Arc::new(AtomicU64::new(crate::SCRIPT_INSTRUCTION_BUDGET)),
@@ -1214,6 +1226,9 @@ impl ScriptHost {
             "Death",
             "RecomputeDerived",
             "RecomputeAbilities",
+            "XP",
+            "LevelUp",
+            "SkillLearned",
         ]
     }
 

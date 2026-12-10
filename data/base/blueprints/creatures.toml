@@ -14,6 +14,9 @@ parts.Health = { hp = 20 }
 # load-time invariants in [1, 30], level in [1, 20].
 parts.Attributes = { might = 14, agility = 9, toughness = 13, will = 8, intellect = 11 }
 parts.Level = { level = 1 }
+# Progression bookkeeping defaults: every creature validates the part, and only
+# actors that take experience paths ever carry non-zero values.
+parts.Progression = { xp = 0, skill_points = 0, attr_points = 0, study_tenths = 0 }
 
 [Humanoid]
 inherits = "Actor"

@@ -243,6 +243,10 @@ pub struct SimContext {
     pub(crate) clock: u64,
     /// Pending telegraphed wind-ups keyed by actor, in entity-id order.
     pub(crate) pending_windups: BTreeMap<Entity, crate::windup::PendingWindup>,
+    /// The progression pacing numbers the native experience commit reads. The
+    /// sim installs the loaded table; the defaults match the authored values
+    /// so a context built without content still honors the invariant.
+    pub progression_tuning: crate::progression::ProgressionTuning,
 }
 
 impl SimContext {
@@ -266,6 +270,7 @@ impl SimContext {
             pending_status: Vec::new(),
             clock: 0,
             pending_windups: BTreeMap::new(),
+            progression_tuning: crate::progression::ProgressionTuning::default(),
         }
     }
 
@@ -856,6 +861,159 @@ impl Event for RecomputeAbilities {
 
     fn entity(&self) -> Entity {
         self.entity
+    }
+}
+
+/// Where an experience award came from. The vocabulary is closed; the
+/// quest source is reserved for the content that will dispatch it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XpSource {
+    Kill,
+    Console,
+    Quest,
+}
+
+impl XpSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            XpSource::Kill => "kill",
+            XpSource::Console => "console",
+            XpSource::Quest => "quest",
+        }
+    }
+}
+
+/// Award `amount` experience to `target`. This is the mutator-chain event: the
+/// payload may be reduced by a policy mutator, and the native commit in
+/// [`Xp::post_handled`] applies it, crossing every reachable level threshold
+/// and firing one [`LevelUp`] per crossing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Xp {
+    pub target: Entity,
+    pub amount: i64,
+    pub source: XpSource,
+}
+
+impl Event for Xp {
+    const NAME: &'static str = "XP";
+
+    fn entity(&self) -> Entity {
+        self.target
+    }
+
+    fn validate(&self) -> Result<(), EventError> {
+        if self.amount < 0 {
+            return Err(EventError::InvalidPayload {
+                name: Self::NAME,
+                msg: format!("amount {} must be >= 0", self.amount),
+            });
+        }
+        Ok(())
+    }
+
+    /// The native commit: add the (possibly reduced) amount, then cross every
+    /// level threshold the total reaches, dispatching one `LevelUp` per level
+    /// gained. The XP total itself is unbounded; the level is capped by the
+    /// progression tuning's `level_cap`.
+    fn post_handled(&mut self, ctx: &mut SimContext) {
+        let (mut progression, mut level) = {
+            let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            let progression = broker
+                .typed_part::<crate::progression::Progression>(
+                    self.target,
+                    &crate::ecs::PartTypeId::new(crate::progression::PART_PROGRESSION),
+                )
+                .cloned();
+            let level = broker
+                .typed_part::<crate::stats::Level>(
+                    self.target,
+                    &crate::ecs::PartTypeId::new(crate::stats::PART_LEVEL),
+                )
+                .cloned();
+            (progression, level)
+        };
+        let (Some(progression), Some(level)) = (progression.as_mut(), level.as_mut()) else {
+            return;
+        };
+        let crossings = progression.award_xp(level, self.amount, &ctx.progression_tuning);
+        {
+            let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+            let _ = broker.insert_part(
+                self.target,
+                crate::progression::PART_PROGRESSION,
+                Box::new(progression.clone()),
+            );
+        }
+        for (old_level, new_level) in crossings {
+            // Publish each crossing before its event so an observer reads the
+            // level that crossing produced, not the final one.
+            {
+                let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+                let _ = broker.insert_part(
+                    self.target,
+                    crate::stats::PART_LEVEL,
+                    Box::new(crate::stats::Level { level: new_level }),
+                );
+            }
+            let _ = ctx.dispatch(LevelUp {
+                target: self.target,
+                old_level,
+                new_level,
+            });
+        }
+    }
+}
+
+/// A level was crossed. Fired once per level gained by the native experience
+/// commit, after the level and experience writes are committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelUp {
+    pub target: Entity,
+    pub old_level: i64,
+    pub new_level: i64,
+}
+
+impl Event for LevelUp {
+    const NAME: &'static str = "LevelUp";
+
+    fn entity(&self) -> Entity {
+        self.target
+    }
+}
+
+/// Where a learned rank came from. The vocabulary is closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillSource {
+    Teacher,
+    Tome,
+    Creation,
+}
+
+impl SkillSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SkillSource::Teacher => "teacher",
+            SkillSource::Tome => "tome",
+            SkillSource::Creation => "creation",
+        }
+    }
+}
+
+/// A skill rank was committed. Fired after the rank write, the grant-seam diff
+/// and the ability recompute, so observers see the settled ability state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillLearned {
+    pub target: Entity,
+    pub skill: String,
+    pub rank: i64,
+    pub source: SkillSource,
+}
+
+impl Event for SkillLearned {
+    const NAME: &'static str = "SkillLearned";
+
+    fn entity(&self) -> Entity {
+        self.target
     }
 }
 

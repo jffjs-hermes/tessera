@@ -138,6 +138,51 @@ impl Sim {
         &self.ctx.broker
     }
 
+    /// Award experience through the native `XP` event (the public action seam
+    /// the console and tests drive). Returns the dispatch outcome; a negative
+    /// amount or an entity without the progression parts is refused.
+    pub fn award_xp(
+        &mut self,
+        target: Entity,
+        amount: i64,
+        source: tessera_core::events::XpSource,
+    ) -> Result<
+        tessera_core::events::EventOutcome<tessera_core::events::Xp>,
+        tessera_core::events::EventError,
+    > {
+        self.ctx.dispatch(tessera_core::events::Xp {
+            target,
+            amount,
+            source,
+        })
+    }
+
+    /// Commit a rank purchase through the native invariant seam. `cost` is the
+    /// policy-computed net price; the engine validates the ladder, the rank cap
+    /// and the balance before anything is written.
+    pub fn purchase_rank(
+        &mut self,
+        target: Entity,
+        skill: &str,
+        cost: i64,
+        source: tessera_core::events::SkillSource,
+    ) -> Result<tessera_core::progression::RankGain, tessera_core::progression::ProgressionError>
+    {
+        let library = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.world())
+            .map(|w| w.library().clone())
+            .ok_or(
+                tessera_core::progression::ProgressionError::UnknownRankCost {
+                    skill: skill.to_string(),
+                    rank: 0,
+                },
+            )?;
+        let lib = library.read().unwrap_or_else(|p| p.into_inner());
+        tessera_core::progression::purchase_rank(&mut self.ctx, &lib, target, skill, cost, source)
+    }
+
     /// The scheduler's current tick count (for `CMD ... tick=..` lines).
     pub fn ticks(&self) -> u64 {
         self.scheduler
@@ -1971,6 +2016,39 @@ fn install_default_handlers(
         && let Some(world) = b.world()
     {
         tessera_core::effects::install_native_effects(ctx, world.library().clone());
+    }
+    // Progression wiring: install the native experience legality guard, load
+    // the pacing table the commit reads, and forward each level crossing to
+    // the progression rules script (which owns the grant schedule and writes
+    // the counters back through the whitelisted part-write path).
+    ctx.progression_tuning = bridge
+        .and_then(|b| b.world())
+        .and_then(|w| w.tuning_values(tessera_core::progression::TABLE_PROGRESSION))
+        .and_then(|values| tessera_core::progression::ProgressionTuning::from_values(&values).ok())
+        .unwrap_or_default();
+    tessera_core::progression::install_xp_guard(ctx);
+    if let Some(b) = bridge {
+        let fwd = b.clone();
+        ctx.register_observer::<tessera_core::events::LevelUp>(LATE, move |_ctx, ev| {
+            let target = entity_to_id(ev.target);
+            let armed = fwd.has_event_handler("LevelUp");
+            if !armed {
+                return;
+            }
+            let mut host = fwd.host.lock().unwrap_or_else(|p| p.into_inner());
+            let params = int_params(&[
+                ("target", target as i64),
+                ("old_level", ev.old_level),
+                ("new_level", ev.new_level),
+            ]);
+            let res = host.dispatch("LevelUp", target, &params);
+            for o in &res.outcomes {
+                if let tessera_script::host::HandlerOutcome::Errored { error } = o {
+                    eprintln!("progression rules dispatch error: {error}");
+                }
+            }
+            let _ = host.drain_log();
+        });
     }
     // Forward the reserved `Death` event (dispatched by the native TakeDamage
     // applicator when hp clamps to zero) to the script host, so scripts can
