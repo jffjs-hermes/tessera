@@ -10,10 +10,10 @@ inspired by Caves of Qud. Desktop only (Linux/macOS/Windows; CI builds and tests
 **Status:** M0 (scaffold), M1 (tile renderer), M2 (data-driven entities), M3 (typed event
 bus + energy scheduler wired into the demo), M4 (Luau scripting), M5 (mod loader), M6 (world slice
 and demo) and M7 (saves and tooling) complete, and S0 (schema spike: typed tuning, native
-effects/status lifecycle, Shield Bash vertical slice) shipped. S1 (stats and derived values) and
-S2 (melee combat, gear, and Knight, including the phase-1 sim harness) are complete. The M8 (field
-of view) milestone can run
-alongside S3–S6 per the roadmap.
+effects/status lifecycle, Shield Bash vertical slice) shipped. S1 (stats and derived values),
+S2 (melee combat, gear, and Knight, including the phase-1 sim harness), and S3 (Knight
+abilities/statuses, wind-ups, and the phase-2 harness) are complete. The M8 (field
+of view) milestone can run alongside S4–S6 per the roadmap.
 
 ## Run
 
@@ -140,7 +140,7 @@ Content lives in `data/base/`, which is meant to use the same format as mods.
 - **Determinism.** See [docs/determinism.md](docs/determinism.md).
 - **All content loads through `Vfs`** (directory now; zip/in-memory for mods and tests).
 
-See [docs/architecture.md](docs/architecture.md) for the full plan, [docs/design/](docs/design/README.md) for implementation diagrams, and [docs/roadmap.md](docs/roadmap.md) for milestone status. Content authors should start with [docs/blueprint-authoring.md](docs/blueprint-authoring.md) and [docs/best-practices.md](docs/best-practices.md).
+See [docs/architecture.md](docs/architecture.md) for the full plan, [docs/design/](docs/design/README.md) for implementation diagrams, [S3 integration verification](docs/s3-integration-verification.md) for the shipped ability/status evidence, and [docs/roadmap.md](docs/roadmap.md) for milestone status. Content authors should start with [docs/blueprint-authoring.md](docs/blueprint-authoring.md) and [docs/best-practices.md](docs/best-practices.md).
 
 ## License
 
