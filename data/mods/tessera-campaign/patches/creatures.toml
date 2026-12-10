@@ -1,14 +1,22 @@
-# Campaign patches: wire the Shield Bash proof into the base creatures, in
-# memory only (base files on disk are never touched).
+# Campaign patches: wire the ability path into the base creatures, in memory
+# only (base files on disk are never touched).
 #
-# - Player: grant the Shield Bash ability. The native grant seam stamps the
+# - Player: grant the demo ability bar. The native grant seam stamps each
 #   ability's `parts.Charges` pool onto the entity at spawn (`Abilities.list`),
-#   so `Ability_ShieldBash`'s declarative numbers drive the whole path.
+#   so the bar's slots are the granted list in this order and every slot's
+#   declarative numbers drive the whole path:
+#
+#     slot 1  Shield Bash      adjacent  (also the `Bash` key's ability)
+#     slot 2  Piercing Thrust  line 5    (straight ray, stops at walls/bodies)
+#     slot 3  Sweeping Cut     area 1    (radius around the aim cell)
+#
+#   One ability per targeting mode makes the bar, the aim cursor and each mode's
+#   native preview demonstrable from a fresh start.
 # - Goblin: raise HP 3 -> 20 so the headless demo shows a 3..6 blunt HP drop
 #   without killing the target (the bash must land, apply `Status_Staggered`
 #   and push — a dead target proves none of that).
 ["Player"]
-merge = { "parts.Abilities" = { list = ["Ability_ShieldBash"] } }
+merge = { "parts.Abilities" = { list = ["Ability_ShieldBash", "Ability_PiercingThrust", "Ability_SweepingCut"] } }
 
 ["Goblin"]
 merge = { "parts.Health.hp" = 20 }

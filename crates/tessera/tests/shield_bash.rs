@@ -288,7 +288,11 @@ fn campaign_mod_loads_the_vertical_slice_content() {
             .iter()
             .filter_map(|v| v.as_str())
             .collect::<Vec<_>>(),
-        vec!["Ability_ShieldBash"]
+        vec![
+            "Ability_ShieldBash",
+            "Ability_PiercingThrust",
+            "Ability_SweepingCut"
+        ]
     );
     let goblin = lib.get("Goblin").expect("Goblin blueprint");
     assert_eq!(

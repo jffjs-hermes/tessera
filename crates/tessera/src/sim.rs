@@ -64,6 +64,16 @@ pub enum PlayerAction {
     /// declarative ability path (charge spend -> damage/status/push -> Luau
     /// assertion), with no ability script involved.
     Bash,
+    /// Use the player's granted ability at `index` (the ability bar's slot, in
+    /// declared order) on `target`, aiming at `at` for the ranged modes. The
+    /// scheduler charges one turn exactly as the other ability actions do; an
+    /// invalid index, an empty pool, a live cooldown or an aim cell with no
+    /// legal target cancels without charge.
+    UseAbility {
+        index: u16,
+        target: hecs::Entity,
+        at: Option<Point>,
+    },
     /// Do nothing this turn.
     Wait,
 }
@@ -1984,10 +1994,15 @@ impl Sim {
                 // the native effect runtime spends a charge and resolves the
                 // declarative damage/status/push).
                 Some(e) => TurnAction::UseAbility { target: e },
-                // No reference enemy to bash (and the targeting pipeline is
-                // later work): the turn is a no-op.
+                // No reference enemy to bash: the turn is a no-op.
                 None => TurnAction::Wait,
             },
+            // A bar slot the player picked: the scheduler resolves the index
+            // against the granted list and the native runtime enforces pool,
+            // cooldown and legality. The aim cell rides along untouched.
+            PlayerAction::UseAbility { index, target, at } => {
+                TurnAction::UseAbilityNamed { index, target, at }
+            }
         };
         let report = {
             // Player-turn clock: increment *before* the player's turn resolves
@@ -2020,6 +2035,30 @@ impl Sim {
         if let Some(e) = Entity::from_bits(id) {
             self.player = e;
         }
+    }
+
+    /// The native targeting preview for `mode` aimed at `at`: the legal entity
+    /// set and the ray/footprint cells the native queries return. A pure read —
+    /// it dispatches nothing and never advances a clock or a stream, so the
+    /// input layer can draw a preview every frame.
+    pub fn target_preview(
+        &self,
+        mode: tessera_core::kinds::AbilityTarget,
+        at: Option<Point>,
+    ) -> tessera_core::targeting::TargetPreview {
+        self.ctx.target_preview(self.player, mode, at)
+    }
+
+    /// The live player's granted ability ids, in declared order (the ability
+    /// bar's slot order).
+    pub fn player_ability_ids(&self) -> Vec<String> {
+        let b = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+        b.typed_part::<tessera_core::effects::Abilities>(
+            self.player,
+            &tessera_core::ecs::PartTypeId::new(tessera_core::effects::PART_ABILITIES),
+        )
+        .map(|a| a.list.clone())
+        .unwrap_or_default()
     }
 
     /// The live entity (enemy, then player) standing at a grid cell, if any.
@@ -2233,6 +2272,9 @@ impl Sim {
                     return index.map(|i| TurnAction::UseAbilityNamed {
                         index: i as u16,
                         target,
+                        // A scripted use names an entity only; the aim cell is
+                        // the player-input path's.
+                        at: None,
                     });
                 }
                 _ => {}
@@ -2438,6 +2480,25 @@ impl Sim {
                     "EVENT UseAbility tick={} target={} {}",
                     report.tick,
                     entity_to_id(target),
+                    outcome
+                )
+            }
+            TurnAction::UseAbilityNamed { index, target, at } => {
+                let outcome = if report.charged {
+                    "handled"
+                } else {
+                    "cancelled"
+                };
+                let aim = match at {
+                    Some(p) => format!("({},{})", p.x, p.y),
+                    None => "-".to_string(),
+                };
+                format!(
+                    "EVENT UseAbility tick={} slot={} target={} at={} {}",
+                    report.tick,
+                    index + 1,
+                    entity_to_id(target),
+                    aim,
                     outcome
                 )
             }

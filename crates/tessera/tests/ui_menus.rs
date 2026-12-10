@@ -135,6 +135,7 @@ impl Harness {
                 .into_iter()
                 .map(|entry| entry.name)
                 .collect(),
+            ..StepCtx::default()
         }
     }
 

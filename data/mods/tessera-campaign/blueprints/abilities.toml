@@ -50,6 +50,16 @@ parts.Ability = { name = "Sweeping Cut", kind = "active", target = { area = { ra
 parts.Charges = { max = 3, recharge = 1200 }
 parts.Damage  = { lo = 4, hi = 8, dtype = "slash", stat = "might", mult = 100, acc_bonus = 0 }
 
+# Piercing Thrust: a longsword lunge down a straight ray. The native line query
+# walks from the user's cell toward the aim cell, at most five cells, stopping
+# at the first wall or body, so this hits the first thing in the way — the
+# ranged counterpart of the adjacent thrust.
+[Ability_PiercingThrust]
+inherits = "Ability"
+parts.Ability = { name = "Piercing Thrust", kind = "active", target = { line = { range = 5 } }, tags = ["blade", "melee", "pierce", "line"] }
+parts.Charges = { max = 2, recharge = 1800 }
+parts.Damage  = { lo = 3, hi = 7, dtype = "pierce", stat = "might", mult = 110, acc_bonus = 5 }
+
 # ---------------------------------------------------------------------------
 # Shield Craft
 # ---------------------------------------------------------------------------
