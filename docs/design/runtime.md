@@ -10,7 +10,7 @@ flowchart TD
     Start --> Action{TurnAction}
     Action -->|Move| Move["Move event"]
     Action -->|Attack| Attack["Attack event"]
-    Action -->|UseAbility| Ability["UseAbility event"]
+    Action -->|UseAbility| Ability["UseAbility event\ncharge/cooldown gate"]
     Action -->|Wait| Wait["cost turn; no action event"]
     Move --> Bus["SimContext::dispatch\nEventBus"]
     Attack --> Legal["target legality + occupancy"]
@@ -19,12 +19,15 @@ flowchart TD
     Roll --> Combat["Hit / Missed / Blocked\nresistance + threshold"]
     Combat --> Damage["TakeDamage → Death"]
     Damage --> Bus
-    Ability --> Bus
+    Ability --> Targets["native legal targets\nadjacent / line / area"]
+    Targets --> Telegraph["PendingAction::Ability\nwind-up / aim snapshot"]
+    Telegraph -->|cancel: invalid / stunned / blocked| Cancel["cancelled wind-up\nno effect"]
+    Telegraph -->|completion| Bus
     Start --> Bus
     Bus --> Native["native handlers\nmap + broker"]
     Bus --> Script["ScriptBridge\nscript handlers"]
     Native --> Broker["EntityBroker\nPartMap state"]
-    Native --> Effects["effects.rs\nStatusEffects / Charges\nexpiry and stagger seams"]
+    Native --> Effects["effects.rs\nStatusEffects / Charges\nexpiry, stacking, modifiers"]
     Script --> Broker
     Effects --> Bus
     Equipment["Equipment / Inventory\nweapon + armor parts"] --> Combat
@@ -50,4 +53,4 @@ flowchart TD
     RendererOwner -.-> Renderer
 ```
 
-**Legend:** `Move`, `Attack`, `BeforeHit`, `Hit`, `Missed`, `Blocked`, `TakeDamage`, `Death`, `UseAbility`, `RecomputeDerived`, and `ActorTurnStart` are typed events. `combat.rs` owns legal targeting, fixed roll order on the named `combat` stream, integer damage, resistance, threshold, and health invariants; scripts provide cached combat inputs. Equipment and inventory are persistent item parts, while `Combat` and `Derived` are rebuilt caches. The renderer is downstream of state reads; it never dispatches events or mutates the broker. Effects are native parts and event handlers in `effects.rs`, not a separate `StatusStore` type. Native hot-loop reads use the cache and do not call scripts.
+**Legend:** `Move`, `Attack`, `BeforeHit`, `Hit`, `Missed`, `Blocked`, `TakeDamage`, `Death`, `UseAbility`, `RecomputeDerived`, and `ActorTurnStart` are typed events. Native validates adjacent/line/area targets, owns fixed timing and wind-up cancellation/completion, and resolves combat on the named `combat` stream; scripts provide ability policy and cached inputs. Status application uses the named `status` stream where potency rolls exist, and status expiry/stacking/modifiers are native. Equipment and inventory are persistent item parts, while `Combat` and `Derived` are rebuilt caches. The renderer is downstream of state reads; it never dispatches events or mutates the broker. Native hot-loop reads use caches and do not call scripts.

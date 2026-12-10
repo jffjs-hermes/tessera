@@ -12,6 +12,8 @@ flowchart LR
     Parts --> Native["typed native parts\nPosition, Health, ActorEnergy"]
     Parts --> Dynamic["dynamic / script parts\nScriptPart, PartValue"]
     Parts --> Derived["effects::Derived\ncached derived values\nnever serialized"]
+    Parts --> Status["effects::StatusEffects\nstacked live instances"]
+    Parts --> Ability["AbilityResources\ncharges / cooldowns"]
     Parts --> Equipment["items::Equipment / Inventory\npersistent item state"]
     Parts --> Combat["combat::Combat\nrebuilt combat cache"]
     Broker --> Alive["live entities\nhecs::Entity ids"]
@@ -25,10 +27,11 @@ flowchart LR
     Restore --> Broker
     Restore --> Scheduler
     Restore --> Rebuild["RecomputeDerived\nrebuild cache after load"]
+    Restore --> Pending["PendingAction\nrestore or cancel wind-up"]
     Rebuild --> Derived
     Restore --> Handlers["re-register native/script handlers\n wiring is not serialized"]
     Broker --> Despawn["despawn"]
     Despawn --> Scheduler
 ```
 
-**Legend:** `PartMap` is the dynamic per-entity store alongside the native `hecs` world; there is no generic `StatusStore` or invented ECS facade. `Attributes`, `Level`, `Bonuses`, `Equipment`, and `Inventory` are persistent typed parts; `Derived` and `Combat` are cached read models, omitted from saves and rebuilt through `RecomputeDerived` after restore. Save/restore preserves entity ids, persistent parts, RNG, and scheduler clock/actors, while `Zone` is supplied by the same pack and validated by `zone_id`.
+**Legend:** `PartMap` is the dynamic per-entity store alongside the native `hecs` world; there is no generic `StatusStore` facade. `Attributes`, `Level`, `Bonuses`, `Equipment`, `Inventory`, status instances, ability resources, and the active wind-up state are persistent where their save hooks require it; `Derived` and `Combat` are cached read models rebuilt after restore. Save migration preserves deterministic scheduler/RNG state and validates the pack's `zone_id`.

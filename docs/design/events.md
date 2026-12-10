@@ -4,7 +4,7 @@ Events are plain typed structs. Native handlers and script handlers enter the sa
 
 ```mermaid
 flowchart TD
-    Source["Scheduler / native part / ScriptBridge"] --> Event["typed Event\nMove, Attack, BeforeHit, Hit/Missed/Blocked, TakeDamage, Death"]
+    Source["Scheduler / native part / ScriptBridge"] --> Event["typed Event\nMove, Attack, UseAbility, PendingAction,\nStatusApplied/Expired, TakeDamage, Death"]
     Event --> Validate["Event::validate"]
     Validate --> Dispatch["SimContext::dispatch"]
     Dispatch --> Snapshot["snapshot handler list"]
@@ -22,7 +22,7 @@ flowchart TD
     Context["SimContext\nArc<RwLock<EntityBroker>> + Zone + SimRng"] --> Dispatch
     Bus["EventBus\nBTreeMap ordered\nEARLY / NORMAL / LATE"] --> Dispatch
     Scheduler["Scheduler::take_turn"] --> Source
-    Effects["effects.rs\nStatusEffects / Charges"] --> Source
+    Effects["effects.rs\nStatusEffects / Charges / wind-ups"] --> Source
     Combat["combat.rs\nfixed-order integer resolution"] --> Source
     Dirty["dirtying part/status changes"] --> Source
     Broker["EntityBroker / PartMap"] --> Context

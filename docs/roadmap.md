@@ -51,12 +51,10 @@ Execution order: M4, M6 (world slice and demo), M5 (mod loader), M7, M8. M8 may 
 
 ### S3 — Abilities and statuses (Knight skills)
 
-- **Gap and surface:** add skill-rank scaling, active/passive/reactive ability blueprints, charges/cooldowns, adjacent/line/area targeting, status duration/stacking/modifiers, and telegraphed wind-ups with interrupt/cancel/completion events. Implement Knight Blade, Shield Craft, Bulwark, and Chivalry content.
-- **Subsystems and boundary:** extend events and energy scheduler for wind-up timing; add target queries and cell-property hooks in world; extend Luau bindings for declarative effects and special scripts. Native owns target legality, timing, status lifecycle, and deterministic ordering; scripts own ability rules, scaling, and policy.
-- **Dependencies and missing capability:** S0 schema and S2 combat are required. The current engine cannot represent statuses, pending actions, area targets, terrain tags, charges, or interrupts. Save active statuses and pending wind-ups with a version bump; use a status RNG stream where rolls exist.
-- **Harness and acceptance:** phase 2 adds status/ability metrics, Knight bands, and seeded wind-up cancellation tests.
-- **Human UI acceptance:** ability targeting and status display are visible in the running build; headless band checks remain required.
-- **Decomposition hint:** scheduler/wind-up seam, status model/events, then target/effect API and Knight ability content with tests.
+- [x] **S3 complete (2026-12-09):** skill-rank scaling and declarative active/passive/reactive abilities; charges and cooldowns; adjacent/line/area target legality; status duration, stacking, modifiers, resistance and save persistence; telegraphed wind-ups with cancel/completion; and Knight Blade, Shield Craft, Bulwark, and Chivalry content shipped. The phase-2 seeded harness and no-stun-lock guard are green.
+- **Shipped boundary:** native owns target legality, timing, status lifecycle, deterministic event ordering, save/world hooks, and invariant-safe resolution; scripts own ability rules, per-rank scaling, targeting/effect policy, and tuning. Native hot loops do not call scripts.
+- **Verification:** `knight_kit_trace` covers the complete Knight kit and effective rank cache; `status_trace`, `windup_trace`, and targeting/resource traces cover lifecycle, named RNG, save migration, cancellation/completion, and target modes. `sim_phase2` records doorway/open win bands and `stagger_lock_pct`; `knight_vanguard` proves no stun lock.
+- **Human UI acceptance:** deferred with the S4b game-UI shell; headless ability/status and band checks are the shipped S3 acceptance surface.
 
 ### S4 — Skills and progression
 
