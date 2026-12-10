@@ -12,8 +12,8 @@ use tessera_render::atlas::Atlas;
 
 use super::dialog::{DialogView, panel_cells};
 use super::layout::{
-    HUD_ROW, LOG_RECT, PANEL_RECT, SCREEN_H, SCREEN_W, SLOT_COUNT, SLOT_ROW, SLOT_STATE_ROW,
-    SLOT_W, STATUS_ROW, WORLD_RECT,
+    HUD_ROW, LOG_RECT, PANEL_RECT, SCREEN_H, SCREEN_W, SLOT_COUNT, SLOT_DETAIL_ROW, SLOT_ROW,
+    SLOT_STATE_ROW, SLOT_W, STATUS_ROW, WORLD_RECT,
 };
 use super::panel::{self, DIM, PANEL_BG, TEXT};
 use super::snapshot::UiSnapshot;
@@ -183,12 +183,43 @@ fn hud_cells(snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
             PANEL_BG,
             atlas,
         ));
-        let state = format!("{} {}", slot.state, mode_short(&slot.mode));
+        let state = if slot.cooldown_turns > 0 {
+            // The slot is fourteen cells wide at most in a full bar, so a
+            // cooldown reads as a short count here; the full player-facing
+            // sentence goes on the detail row below.
+            format!("{} turns", slot.cooldown_turns)
+        } else {
+            slot.state.clone()
+        };
+        let state = format!("{} {}", state, mode_short(&slot.mode));
         out.extend(panel::text_line(
             x,
             SLOT_STATE_ROW,
             slot_w - 1,
             &state,
+            DIM,
+            PANEL_BG,
+            atlas,
+        ));
+    }
+
+    // Detail row: the long player-facing cooldown sentences, one per cooling
+    // ability. A charge pool has no cooldown to report, and an available
+    // ability needs no sentence, so the row stays blank when nothing is
+    // cooling.
+    let cooling: Vec<String> = snapshot
+        .abilities
+        .iter()
+        .take(SLOT_COUNT)
+        .filter(|slot| slot.cooldown_turns > 0)
+        .map(|slot| format!("{}: {}", slot.name, slot.state))
+        .collect();
+    if !cooling.is_empty() {
+        out.extend(panel::text_line(
+            2,
+            SLOT_DETAIL_ROW,
+            SCREEN_W - 4,
+            &cooling.join("   "),
             DIM,
             PANEL_BG,
             atlas,
@@ -389,7 +420,7 @@ fn log_cells(snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
 mod tests {
     use super::*;
     use crate::ui::layout::{LOG_X, PANEL_Y, WORLD_H, WORLD_W};
-    use crate::ui::snapshot::{AbilitySlot, PlayerView, StatusChip};
+    use crate::ui::snapshot::{self, AbilitySlot, PlayerView, StatusChip};
     use crate::ui::ui_chars;
 
     fn atlas() -> Atlas {
@@ -426,6 +457,7 @@ mod tests {
                 mode: "adjacent".to_string(),
                 target: tessera_core::kinds::AbilityTarget::Adjacent,
                 state: "3/3 ch".to_string(),
+                cooldown_turns: 0,
                 ready: true,
             }],
             log_tail: vec!["EVENT UseAbility Bash".to_string()],
@@ -709,5 +741,70 @@ mod tests {
         // ...and the log column and HUD are still the panel's own cells.
         assert_eq!(glyph_at(&frame, LOG_X, 0), a.slot('┌'));
         assert_eq!(glyph_at(&frame, 0, PANEL_Y), a.slot('┌'));
+    }
+
+    /// A snapshot with one cooling ability and one charge pool: the bar shows
+    /// the short count, the detail row carries the whole sentence.
+    fn cooling_snapshot() -> UiSnapshot {
+        let mut snapshot = sample_snapshot();
+        snapshot.abilities.push(AbilitySlot {
+            slot: 1,
+            index: 5,
+            id: "Ability_RaiseShield".to_string(),
+            name: "Raise Shield".to_string(),
+            mode: "user".to_string(),
+            target: tessera_core::kinds::AbilityTarget::User,
+            state: snapshot::cooldown_phrase(3),
+            cooldown_turns: 3,
+            ready: false,
+        });
+        snapshot
+    }
+
+    #[test]
+    fn a_cooling_slot_reads_its_remaining_player_turns() {
+        let a = atlas();
+        let snapshot = cooling_snapshot();
+        let frame = compose(&world_cells(&a), &snapshot, &a);
+        // The slot's own column is too narrow for the sentence, so it carries
+        // the short count...
+        let row = text_at(&a, &frame, 2, SLOT_STATE_ROW, SCREEN_W - 2);
+        assert!(
+            row.contains("3 turns"),
+            "the slot count is missing: {row:?}"
+        );
+        // ...and the detail row carries the player-facing sentence in full.
+        let detail = text_at(&a, &frame, 2, SLOT_DETAIL_ROW, SCREEN_W - 4);
+        assert!(
+            detail.contains("Raise Shield: available again in 3 player turns"),
+            "the detail row is missing the sentence: {detail:?}"
+        );
+        // The scheduler's own clock never reaches the ability readouts: the
+        // status-chip row above still counts status durations, but the bar and
+        // its detail row are free of clock values.
+        let ability_rows = format!(
+            "{}\n{}",
+            text_at(&a, &frame, 0, SLOT_STATE_ROW, SCREEN_W),
+            text_at(&a, &frame, 0, SLOT_DETAIL_ROW, SCREEN_W)
+        );
+        assert!(
+            !ability_rows.contains("cd "),
+            "a raw cooldown code leaked: {ability_rows}"
+        );
+        assert!(
+            !ability_rows.contains("GT"),
+            "a raw game-time value leaked into the ability readouts: {ability_rows}"
+        );
+    }
+
+    #[test]
+    fn a_bar_with_nothing_cooling_leaves_the_detail_row_empty() {
+        let a = atlas();
+        let frame = compose(&world_cells(&a), &sample_snapshot(), &a);
+        let detail = text_at(&a, &frame, 2, SLOT_DETAIL_ROW, SCREEN_W - 4);
+        assert!(
+            detail.trim().is_empty(),
+            "an available bar needs no cooldown sentence: {detail:?}"
+        );
     }
 }

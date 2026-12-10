@@ -22,7 +22,7 @@ use hecs::Entity;
 use tessera::mods::{Overlay, apply_mod_patches, discover_sources};
 use tessera::scripting::ScriptBridge;
 use tessera::sim::{PlayerAction, Sim, build_cells_at};
-use tessera::ui::layout::{SLOT_ROW, WORLD_RECT};
+use tessera::ui::layout::{SLOT_DETAIL_ROW, SLOT_ROW, SLOT_STATE_ROW, WORLD_RECT};
 use tessera::ui::shell;
 use tessera::ui::snapshot::{self, BarEntry};
 use tessera::ui::state::{self, StepCtx, UiEffect, UiKey, UiState};
@@ -691,4 +691,154 @@ fn the_aim_preview_reaches_the_drawn_frame() {
             "overlay left the viewport"
         );
     }
+}
+
+/// Read one screen row back as text, resolved through the atlas, so a drawn
+/// sentence can be asserted instead of only the snapshot that fed it.
+fn row_text(h: &Harness, frame: &[tessera_render::Cell], y: u32) -> String {
+    frame
+        .iter()
+        .filter(|c| c.y == y)
+        .filter_map(|c| h.atlas.char_of(c.glyph))
+        .collect()
+}
+
+/// Stamp the pools a granted ability needs, the way the spawn grant seam does.
+fn stamp_pools(h: &Harness, abilities: &[&str]) {
+    let library = h.world.library();
+    let lib = library.read().unwrap_or_else(|p| p.into_inner());
+    let mut broker = h.broker.write().unwrap_or_else(|p| p.into_inner());
+    for id in abilities {
+        tessera_core::effects::grant_ability_resources(
+            &mut broker,
+            &lib,
+            h.sim.player_entity(),
+            id,
+        )
+        .unwrap_or_else(|e| panic!("granting a pool for {id}: {e}"));
+    }
+}
+
+#[test]
+fn a_live_cooldown_reads_in_player_turns_and_clears_back_to_ready() {
+    let mut h = Harness::new(None, (2, 2));
+    let kit = ["Ability_ShieldBash", "Ability_RaiseShield"];
+    h.grant(&kit);
+    stamp_pools(&h, &kit);
+
+    // Raise Shield is the cooldown-only ability of the shipped knight kit.
+    let snapshot = h.snapshot();
+    let shield = snapshot
+        .abilities
+        .iter()
+        .find(|s| s.id == "Ability_RaiseShield")
+        .expect("the bar carries Raise Shield")
+        .clone();
+    assert_eq!(shield.state, "ready", "a fresh pool is available");
+    assert_eq!(shield.cooldown_turns, 0);
+    assert!(shield.ready);
+
+    // Use it through the native path, so the cooldown the readout reports is
+    // the one the simulation actually committed.
+    h.sim
+        .submit_action(PlayerAction::UseAbility {
+            index: shield.index as u16,
+            target: h.sim.player_entity(),
+            at: None,
+        })
+        .expect("raise shield");
+
+    let snapshot = h.snapshot();
+    let speed = snapshot.player.derived("speed");
+    let expected_turns = snapshot::cooldown_player_turns(1_500, speed);
+    let shield = snapshot
+        .abilities
+        .iter()
+        .find(|s| s.id == "Ability_RaiseShield")
+        .expect("the bar carries Raise Shield")
+        .clone();
+    assert!(expected_turns > 1, "1500 gt is more than one knight turn");
+    assert_eq!(
+        shield.cooldown_turns, expected_turns,
+        "the readout is the declared cooldown in the player's own turns"
+    );
+    assert!(!shield.ready, "a live cooldown is not ready");
+    assert_eq!(
+        shield.state,
+        format!("available again in {expected_turns} player turns"),
+        "the readout is the player-facing sentence, not a clock value"
+    );
+    for banned in ["GT", "cd ", "gt"] {
+        assert!(
+            !shield.state.contains(banned),
+            "the cooldown readout leaked {banned:?}: {:?}",
+            shield.state
+        );
+    }
+
+    // The drawn frame carries the sentence on the detail row and the short
+    // count in the slot itself.
+    let targets = h.sim.renderables();
+    let world = build_cells_at(h.sim.map(), &h.tiles, &h.atlas, &targets, (0, 0));
+    let frame = shell::compose(&world, &snapshot, &h.atlas);
+    let detail = row_text(&h, &frame, SLOT_DETAIL_ROW);
+    assert!(
+        detail.contains(&format!("Raise Shield: {}", shield.state)),
+        "the detail row is missing the cooldown sentence: {detail:?}"
+    );
+    let states = row_text(&h, &frame, SLOT_STATE_ROW);
+    assert!(
+        states.contains(&format!("{expected_turns} turns")),
+        "the slot is missing the cooldown count: {states:?}"
+    );
+
+    // Each player action shortens the wait, and the slot flips back to ready
+    // on its own: nothing clears the cooldown but elapsed game time.
+    let mut previous = expected_turns;
+    let mut turns_taken = 0;
+    loop {
+        h.sim.submit_action(PlayerAction::Wait).expect("wait");
+        turns_taken += 1;
+        let snapshot = h.snapshot();
+        let shield = snapshot
+            .abilities
+            .iter()
+            .find(|s| s.id == "Ability_RaiseShield")
+            .expect("the bar carries Raise Shield")
+            .clone();
+        assert!(
+            shield.cooldown_turns <= previous,
+            "the count never grows back: {} then {}",
+            previous,
+            shield.cooldown_turns
+        );
+        previous = shield.cooldown_turns;
+        if shield.ready {
+            assert_eq!(shield.cooldown_turns, 0);
+            assert_eq!(shield.state, "ready", "an available ability says so");
+            break;
+        }
+        assert!(
+            turns_taken < 40,
+            "the cooldown never cleared after {turns_taken} player turns"
+        );
+    }
+    assert!(
+        turns_taken <= expected_turns + 1,
+        "the readout promised {expected_turns} turns but took {turns_taken}"
+    );
+
+    // A charge pool keeps its charge count while the same bar is on screen.
+    let snapshot = h.snapshot();
+    let bash = snapshot
+        .abilities
+        .iter()
+        .find(|s| s.id == "Ability_ShieldBash")
+        .expect("the bar carries Shield Bash")
+        .clone();
+    assert_eq!(
+        bash.state, "3/3 ch",
+        "a pool reads its charges, not a clock"
+    );
+    assert_eq!(bash.cooldown_turns, 0);
 }
