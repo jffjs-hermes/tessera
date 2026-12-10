@@ -19,8 +19,10 @@ pub const WORLD_H: u32 = 50;
 pub const LOG_W: u32 = 34;
 pub const LOG_X: u32 = WORLD_W;
 
-/// The bottom panel: HUD readouts on its first two rows, ability slots below.
-pub const PANEL_H: u32 = 6;
+/// The bottom panel: HUD readouts on its first two rows, ability slots below
+/// them, and one full-width detail row along the bottom for the long
+/// player-facing readouts a narrow slot cannot hold.
+pub const PANEL_H: u32 = 7;
 pub const PANEL_Y: u32 = WORLD_H;
 
 /// The full screen grid the renderer is sized for.
@@ -36,6 +38,9 @@ pub const HUD_ROW: u32 = PANEL_Y + 1;
 pub const STATUS_ROW: u32 = PANEL_Y + 2;
 pub const SLOT_ROW: u32 = PANEL_Y + 3;
 pub const SLOT_STATE_ROW: u32 = PANEL_Y + 4;
+/// The full-width row under the bar: the long ability readouts (a cooldown in
+/// player turns does not fit a fourteen-cell slot) are drawn here.
+pub const SLOT_DETAIL_ROW: u32 = PANEL_Y + 5;
 
 /// An axis-aligned cell rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

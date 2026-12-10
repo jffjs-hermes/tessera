@@ -22,6 +22,7 @@
 //! sethp <entity-id> <n>             — write the Health part
 //! setpart <entity-id> <Attributes|Level> <key>=<value> ... — write a stat part (recomputes Derived)
 //! tp <entity-id|player> <x> <y>    — teleport (writes Position)
+//! cooldown <ability-id> <gt>        — set the player's cooldown pool deadline (a UI fixture)
 //! save [name]                       — write a save (default name "quicksave")
 //! load <name>                       — replace live state from a save
 //! clear                             — clear the transcript
@@ -32,6 +33,7 @@
 use std::path::{Path, PathBuf};
 
 use hecs::Entity;
+use tessera_core::abilities::{AbilityResources, PART_ABILITY_RESOURCES};
 use tessera_core::ecs::{EntityBroker, PartTypeId};
 use tessera_core::events::{Health, PART_HEALTH, PART_POSITION, Position};
 use tessera_core::save::{SaveError, SaveHooks, load as load_save_file, write_atomic};
@@ -83,6 +85,15 @@ pub enum ConsoleCommand {
     },
     Save {
         name: String,
+    },
+    /// `cooldown <ability-id> <gt-left>`: give the player's pool for one
+    /// granted ability a cooldown deadline `gt-left` game time from now (`0`
+    /// clears it). A presentation fixture: it exists so a headless screen dump
+    /// can show the player-facing cooldown readout without playing a fight,
+    /// and it writes the same pool field the native spend path writes.
+    Cooldown {
+        ability: String,
+        gt_left: i64,
     },
     Load {
         name: String,
@@ -208,6 +219,13 @@ pub fn parse(line: &str) -> Result<ConsoleCommand, String> {
             let y = parse_i32(toks[2], "y")?;
             Ok(ConsoleCommand::Tp { id, x, y })
         }
+        "cooldown" => match toks.as_slice() {
+            [ability, gt] => Ok(ConsoleCommand::Cooldown {
+                ability: ability.to_string(),
+                gt_left: parse_i64(gt, "gt-left")?,
+            }),
+            _ => Err("usage: cooldown <ability-id> <gt-left>".into()),
+        },
         "save" => {
             if toks.len() > 1 {
                 return Err("usage: save [name]".into());
@@ -298,7 +316,7 @@ pub fn parse(line: &str) -> Result<ConsoleCommand, String> {
         other => Err(format!(
             "unknown command '{other}' — try 'help' \
              (commands: help list entities spawn kill print stats sethp setpart tp \
-             inventory give equip unequip create train read xp spend progression \
+             cooldown inventory give equip unequip create train read xp spend progression \
              save load clear)"
         )),
     }
@@ -509,6 +527,36 @@ pub fn execute(sim: &mut Sim, ctx: &ConsoleContext<'_>, cmd: ConsoleCommand) -> 
                     None => "no live player entity".to_string(),
                 }),
             }
+        }
+        ConsoleCommand::Cooldown { ability, gt_left } => {
+            let tick = sim.ticks();
+            let now = tick as i64;
+            let deadline = now.saturating_add(gt_left.max(0));
+            let player = sim.player_entity();
+            let mut broker = sim.broker().write().unwrap_or_else(|p| p.into_inner());
+            let Some(resources) = broker.typed_part_mut::<AbilityResources>(
+                player,
+                &PartTypeId::new(PART_ABILITY_RESOURCES),
+            ) else {
+                return ConsoleOutcome::Err(format!("cooldown {ability}: the player has no pools"));
+            };
+            let Some(pool) = resources.state_mut(&ability) else {
+                let granted: Vec<String> = resources.entries.keys().cloned().collect();
+                return ConsoleOutcome::Err(format!(
+                    "cooldown {ability}: no pool for that ability (player pools: {})",
+                    granted.join(", ")
+                ));
+            };
+            pool.cd_until = deadline;
+            drop(broker);
+            sim.log_push(format!(
+                "CMD cooldown {ability} gt-left={} tick={tick}",
+                gt_left.max(0)
+            ));
+            ConsoleOutcome::Ok(format!(
+                "{ability} cooldown set to {} gt from now",
+                gt_left.max(0)
+            ))
         }
         ConsoleCommand::SetHp { id, n } => {
             let tick = sim.ticks();
@@ -769,6 +817,7 @@ fn help_text() -> String {
      sethp <entity-id> <n>             write the Health part\n  \
      setpart <entity-id> <part> <k>=<v>... write Attributes/Level (recomputes Derived)\n  \
      tp <entity-id|player> <x> <y>     teleport (writes Position)\n  \
+     cooldown <ability-id> <gt>        give one player ability pool a cooldown (UI fixture)\n  \
      inventory                         list the player's pack and gear load\n  \
      give <Item_id>                    add an item to the player's pack\n  \
      equip <Item_id> [slot]            equip an owned item (recomputes Derived)\n  \
@@ -1160,6 +1209,92 @@ mod tests {
         assert!(parse("sethp 3").is_err());
         assert!(parse("sethp 3 abc").is_err());
         assert!(parse("sethp abc 3").is_err());
+    }
+
+    #[test]
+    fn parse_cooldown_sets_one_pool_and_rejects_bad_args() {
+        assert_eq!(
+            parse("cooldown Ability_RaiseShield 1500").unwrap(),
+            ConsoleCommand::Cooldown {
+                ability: "Ability_RaiseShield".into(),
+                gt_left: 1500,
+            }
+        );
+        assert_eq!(
+            parse("cooldown Ability_RaiseShield 0").unwrap(),
+            ConsoleCommand::Cooldown {
+                ability: "Ability_RaiseShield".into(),
+                gt_left: 0,
+            }
+        );
+        assert!(parse("cooldown").is_err());
+        assert!(parse("cooldown Ability_RaiseShield").is_err());
+        assert!(parse("cooldown Ability_RaiseShield abc").is_err());
+        assert!(parse("cooldown Ability_RaiseShield 10 extra").is_err());
+    }
+
+    #[test]
+    fn executor_cooldown_writes_the_pool_deadline_and_names_an_unknown_pool() {
+        use tessera_core::abilities::ResourceState;
+
+        let world = test_world();
+        let hooks = world.save_hooks();
+        let dir = temp_dir();
+        let (mut sim, player) = test_sim();
+        {
+            let mut broker = sim.broker().write().unwrap_or_else(|p| p.into_inner());
+            let mut pools = AbilityResources::default();
+            pools.entries.insert(
+                "Ability_RaiseShield".to_string(),
+                ResourceState::at_grant(0, 0, 1),
+            );
+            broker
+                .insert_part(player, PART_ABILITY_RESOURCES, Box::new(pools))
+                .expect("insert pools");
+        }
+        let ctx = ConsoleContext {
+            world: &world,
+            save_hooks: &hooks,
+            save_dir: &dir,
+        };
+
+        let now = sim.ticks() as i64;
+        let out = execute(
+            &mut sim,
+            &ctx,
+            parse("cooldown Ability_RaiseShield 1500").unwrap(),
+        );
+        let ConsoleOutcome::Ok(text) = out else {
+            panic!("cooldown should succeed, got {out:?}");
+        };
+        assert!(text.contains("Ability_RaiseShield"), "{text}");
+        let deadline = {
+            let broker = sim.broker().read().unwrap_or_else(|p| p.into_inner());
+            broker
+                .typed_part::<AbilityResources>(player, &PartTypeId::new(PART_ABILITY_RESOURCES))
+                .and_then(|p| p.state("Ability_RaiseShield").map(|s| s.cd_until))
+                .expect("pool deadline")
+        };
+        assert_eq!(deadline, now + 1500, "the deadline is the requested wait");
+        assert!(
+            sim.log
+                .iter()
+                .any(|l| l.starts_with("CMD cooldown Ability_RaiseShield")),
+            "log: {:?}",
+            sim.log
+        );
+
+        // An ability the player carries no pool for is a readable error, not a
+        // silent no-op.
+        let out = execute(
+            &mut sim,
+            &ctx,
+            parse("cooldown Ability_NotGranted 100").unwrap(),
+        );
+        let ConsoleOutcome::Err(e) = out else {
+            panic!("an unknown pool should fail, got {out:?}");
+        };
+        assert!(e.contains("Ability_NotGranted"), "{e}");
     }
 
     #[test]

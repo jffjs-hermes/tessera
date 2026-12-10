@@ -21,6 +21,7 @@ use tessera_core::effects::{
 use tessera_core::events::{Health, PART_HEALTH, PART_POSITION, Position};
 use tessera_core::kinds::{Ability, AbilityKind, AbilityTarget};
 use tessera_core::stats::{DerivedStat, Level, PART_LEVEL};
+use tessera_core::turns::TURN_THRESHOLD;
 use tessera_core::world::World;
 
 use crate::sim::Sim;
@@ -80,8 +81,16 @@ pub struct AbilitySlot {
     /// The same mode as the native declaration, for the input layer (which
     /// needs the mode, not its label, to open a targeting cursor).
     pub target: AbilityTarget,
-    /// Resource readout: `3/3 ch`, `cd 12`, or `-` when no pool exists.
+    /// Player-facing resource readout: `3/3 ch` for a charge pool, `ready` for
+    /// an unlimited ability, `available again in N player turns` while a
+    /// cooldown is live, or `-` when no pool exists. Never a raw game-time
+    /// value: the scheduler's clock is an implementation detail.
     pub state: String,
+    /// Nominal player turns the live cooldown still covers, rounded up (`0`
+    /// when the ability is available). The slot itself is only ~14 cells wide,
+    /// so the shell draws this as a short form and the full [`Self::state`]
+    /// phrase on the panel's detail row.
+    pub cooldown_turns: i64,
     /// Whether a use is legal right now (a charge available, no live cooldown).
     pub ready: bool,
 }
@@ -145,7 +154,13 @@ pub fn build(sim: &Sim, world: &World) -> UiSnapshot {
         let guard = sim.broker().read().unwrap_or_else(|p| p.into_inner());
         read_player(&guard, player)
     };
-    let abilities = ability_slots(world, &granted, resources.as_ref(), now);
+    let abilities = ability_slots(
+        world,
+        &granted,
+        resources.as_ref(),
+        now,
+        player_view.derived("speed"),
+    );
 
     let log = sim.log();
     let start = log.len().saturating_sub(LOG_TAIL);
@@ -247,6 +262,7 @@ fn ability_slots(
     granted: &[String],
     resources: Option<&AbilityResources>,
     now: i64,
+    player_speed: i64,
 ) -> Vec<AbilitySlot> {
     let library = world.library().read().unwrap_or_else(|p| p.into_inner());
     let mut slots: Vec<AbilitySlot> = Vec::new();
@@ -257,21 +273,22 @@ fn ability_slots(
         if kind != Some(AbilityKind::Active) {
             continue;
         }
-        let (state, ready) = match resources.and_then(|r| r.state(id)) {
+        let (state, cooldown_turns, ready) = match resources.and_then(|r| r.state(id)) {
             Some(pool) => {
                 let charges = projected_charges(pool, now);
                 let cooldown_left = (pool.cd_until - now).max(0);
+                let turns = cooldown_player_turns(cooldown_left, player_speed);
                 let ready = (pool.max <= 0 || charges > 0) && cooldown_left == 0;
-                let state = if cooldown_left > 0 {
-                    format!("cd {cooldown_left}")
+                let state = if turns > 0 {
+                    cooldown_phrase(turns)
                 } else if pool.max > 0 {
                     format!("{charges}/{} ch", pool.max)
                 } else {
                     "ready".to_string()
                 };
-                (state, ready)
+                (state, turns, ready)
             }
-            None => ("-".to_string(), false),
+            None => ("-".to_string(), 0, false),
         };
         slots.push(AbilitySlot {
             slot: slots.len(),
@@ -281,11 +298,52 @@ fn ability_slots(
             mode: mode_label(&target),
             target,
             state,
+            cooldown_turns,
             ready,
         });
     }
     slots
 }
+
+/// The player-facing cooldown sentence: the only form a cooldown takes on
+/// screen, so the scheduler's game-time numbers never leak into the UI. The
+/// unit is singular at one turn, which is the common case for a short cooldown.
+pub fn cooldown_phrase(turns: i64) -> String {
+    let unit = if turns == 1 {
+        "player turn"
+    } else {
+        "player turns"
+    };
+    format!("available again in {turns} {unit}")
+}
+
+/// Nominal player turns a live cooldown still covers: the remaining game-time
+/// distance to the player's own next turn, rounded up, and never less than one
+/// whole turn while any cooldown is left. `0` means the ability is available.
+///
+/// A turn costs `TURN_THRESHOLD` game time, so `player_speed` game time accrues
+/// per tick; `turn` is therefore `ceil(remaining * speed / TURN_THRESHOLD)`. The
+/// product is taken in `i128` so a long cooldown at a high speed cannot wrap.
+/// A player without a readable speed (a missing derived cache) is read at the
+/// standard-speed baseline, so the sentence stays sensible instead of reading
+/// every cooldown as one turn.
+pub fn cooldown_player_turns(remaining_gt: i64, player_speed: i64) -> i64 {
+    if remaining_gt <= 0 {
+        return 0;
+    }
+    let speed = if player_speed > 0 {
+        player_speed
+    } else {
+        STANDARD_SPEED
+    };
+    let threshold = i128::from(TURN_THRESHOLD);
+    let product = i128::from(remaining_gt) * i128::from(speed);
+    let turns = (product + threshold - 1) / threshold;
+    turns.max(1).min(i128::from(i64::MAX)) as i64
+}
+
+/// The speed a standard actor carries, used when the derived cache is missing.
+const STANDARD_SPEED: i64 = 100;
 
 /// The pool size a readout shows at `now`: the same integer accrual the native
 /// spend path applies, reproduced on a copy so the read never mutates the pool.
@@ -369,6 +427,63 @@ mod tests {
             declaration(&library, "Ability_Missing"),
             ("Ability_Missing".to_string(), None, AbilityTarget::User),
             "an unresolved declaration never counts as activatable"
+        );
+    }
+
+    /// One turn costs `TURN_THRESHOLD` game time, so an actor at `speed` covers
+    /// `remaining * speed / threshold` turns: rounded up, and never zero while
+    /// any cooldown is left.
+    #[test]
+    fn a_cooldown_reads_as_whole_player_turns_rounded_up() {
+        // Ready: nothing left to wait for.
+        assert_eq!(cooldown_player_turns(0, 100), 0);
+        assert_eq!(cooldown_player_turns(-1, 100), 0);
+        assert_eq!(cooldown_player_turns(-1_500, 100), 0);
+
+        // Any positive remainder is at least one whole turn as far as the
+        // player is concerned, however small.
+        assert_eq!(cooldown_player_turns(1, 100), 1, "1 gt is still a turn");
+        assert_eq!(cooldown_player_turns(99, 100), 1);
+
+        // Exactly one turn, and the rounding either side of it.
+        assert_eq!(cooldown_player_turns(100, 100), 1, "one whole turn");
+        assert_eq!(cooldown_player_turns(101, 100), 2, "just past one turn");
+        assert_eq!(cooldown_player_turns(200, 100), 2, "two whole turns");
+        assert_eq!(cooldown_player_turns(300, 100), 3, "an exact multiple");
+
+        // The demo knight is faster than the baseline, so a cooldown covers
+        // fewer of his turns: 94 gt is short of 100 gt, 95 gt is past it.
+        assert_eq!(cooldown_player_turns(94, 106), 1);
+        assert_eq!(cooldown_player_turns(95, 106), 2);
+
+        // A slower actor needs the same game time to take longer.
+        assert_eq!(cooldown_player_turns(133, 75), 1);
+        assert_eq!(cooldown_player_turns(134, 75), 2);
+        assert_eq!(cooldown_player_turns(266, 75), 2, "just short of two");
+        assert_eq!(cooldown_player_turns(267, 75), 3, "just past two");
+
+        // A missing derived cache reads at the standard baseline instead of
+        // collapsing every cooldown to the one-turn floor.
+        assert_eq!(cooldown_player_turns(100, 0), 1);
+        assert_eq!(cooldown_player_turns(101, 0), 2);
+    }
+
+    #[test]
+    fn a_long_cooldown_at_a_high_speed_does_not_overflow() {
+        let turns = cooldown_player_turns(i64::MAX / 2, i64::MAX / 2);
+        assert!(turns > 0, "the product is taken wide enough to stay finite");
+    }
+
+    #[test]
+    fn the_cooldown_sentence_names_player_turns() {
+        assert_eq!(
+            cooldown_phrase(3),
+            "available again in 3 player turns".to_string()
+        );
+        assert_eq!(
+            cooldown_phrase(1),
+            "available again in 1 player turn".to_string(),
+            "one turn is singular; the sentence keeps one shape otherwise"
         );
     }
 }
