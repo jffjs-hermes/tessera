@@ -14,6 +14,7 @@
 use crate::devtools::console::ConsoleCommand;
 use crate::sim::PlayerAction;
 
+use super::snapshot::BarEntry;
 use super::targeting::{self, TargetStep, Targeting};
 use tessera_core::events::Point;
 use tessera_core::kinds::AbilityTarget;
@@ -199,9 +200,10 @@ pub struct StepCtx {
     pub actor: Option<hecs::Entity>,
     /// The player's cell, where an aim cursor opens.
     pub origin: Option<Point>,
-    /// Declared target mode per granted ability slot, in slot order (the
-    /// ability bar's digits index this list).
-    pub modes: Vec<AbilityTarget>,
+    /// The selectable bar entries, in slot order (the ability bar's digit `n`
+    /// selects entry `n - 1`). Built from the snapshot's filtered slot list, so
+    /// rendering and input share one order.
+    pub bar: Vec<BarEntry>,
     /// The native preview of the open aim cursor (empty while none is open).
     pub preview: TargetPreview,
 }
@@ -300,25 +302,31 @@ fn play_step(key: UiKey, ctx: &StepCtx) -> Step {
 }
 
 /// A bar digit: fire a `user`-mode slot straight away, otherwise open the
-/// targeting cursor for that slot. A digit past the last granted slot, or a
-/// bar the caller could not resolve, does nothing.
+/// targeting cursor for that slot. A digit past the last selectable slot, or a
+/// bar the caller could not resolve, does nothing — so an excluded passive or
+/// reactive declaration is unreachable from the keyboard. The native use is
+/// named by the granted-list index the entry carries, never by the digit.
 fn use_slot(ctx: &StepCtx, digit: u8) -> Step {
     let slot = digit.saturating_sub(1) as usize;
-    let (Some(mode), Some(actor)) = (ctx.modes.get(slot).copied(), ctx.actor) else {
+    let (Some(entry), Some(actor)) = (ctx.bar.get(slot).copied(), ctx.actor) else {
         return Step::keep(UiState::Play);
     };
-    if mode == AbilityTarget::User {
+    if entry.target == AbilityTarget::User {
         return Step::new(
             UiState::Play,
             vec![UiEffect::Player(PlayerAction::UseAbility {
-                index: slot as u16,
+                index: entry.index,
                 target: actor,
                 at: None,
             })],
         );
     }
     let origin = ctx.origin.unwrap_or(Point::new(0, 0));
-    Step::keep(UiState::Targeting(Targeting::new(slot, mode, origin)))
+    Step::keep(UiState::Targeting(Targeting::new(
+        entry.index as usize,
+        entry.target,
+        origin,
+    )))
 }
 
 /// One key while a targeting cursor is open: the native preview decides
@@ -917,10 +925,19 @@ mod tests {
         StepCtx {
             actor: Some(actor()),
             origin: Some(Point::new(4, 4)),
-            modes: vec![
-                AbilityTarget::User,
-                AbilityTarget::Adjacent,
-                AbilityTarget::Line { range: 5 },
+            bar: vec![
+                BarEntry {
+                    index: 0,
+                    target: AbilityTarget::User,
+                },
+                BarEntry {
+                    index: 1,
+                    target: AbilityTarget::Adjacent,
+                },
+                BarEntry {
+                    index: 2,
+                    target: AbilityTarget::Line { range: 5 },
+                },
             ],
             ..StepCtx::default()
         }
@@ -954,6 +971,46 @@ mod tests {
         assert!(matches!(step.state, UiState::Targeting(_)));
         // A digit past the last granted slot is ignored.
         let step = run(&UiState::Play, UiKey::Digit(7), &c);
+        assert_eq!(step.state, UiState::Play);
+        assert!(step.effects.is_empty());
+    }
+
+    #[test]
+    fn a_digit_names_the_bar_entrys_granted_index_not_the_digit() {
+        // A filtered bar: slot 1 is the third granted ability because two
+        // non-activatable declarations sit ahead of it.
+        let ctx = StepCtx {
+            actor: Some(actor()),
+            bar: vec![
+                BarEntry {
+                    index: 2,
+                    target: AbilityTarget::User,
+                },
+                BarEntry {
+                    index: 5,
+                    target: AbilityTarget::Adjacent,
+                },
+            ],
+            ..StepCtx::default()
+        };
+        let step = run(&UiState::Play, UiKey::Digit(1), &ctx);
+        assert_eq!(
+            step.effects,
+            vec![UiEffect::Player(PlayerAction::UseAbility {
+                index: 2,
+                target: actor(),
+                at: None,
+            })],
+            "slot 1 uses the granted entry it carries"
+        );
+        let step = run(&UiState::Play, UiKey::Digit(2), &ctx);
+        let UiState::Targeting(targeting) = step.state else {
+            panic!("the adjacent entry opens the cursor");
+        };
+        assert_eq!(targeting.slot, 5, "the cursor carries the granted index");
+        // Slots past the filtered bar are ignored: excluded kinds are not
+        // reachable by pressing a spare digit.
+        let step = run(&UiState::Play, UiKey::Digit(3), &ctx);
         assert_eq!(step.state, UiState::Play);
         assert!(step.effects.is_empty());
     }

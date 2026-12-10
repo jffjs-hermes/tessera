@@ -19,7 +19,7 @@ use tessera_core::effects::{
     StatusEffects,
 };
 use tessera_core::events::{Health, PART_HEALTH, PART_POSITION, Position};
-use tessera_core::kinds::{Ability, AbilityTarget};
+use tessera_core::kinds::{Ability, AbilityKind, AbilityTarget};
 use tessera_core::stats::{DerivedStat, Level, PART_LEVEL};
 use tessera_core::world::World;
 
@@ -59,10 +59,17 @@ pub struct StatusChip {
     pub remaining: i64,
 }
 
-/// One ability-bar slot, in the owner's declared grant order.
+/// One selectable ability-bar entry: an ability whose declaration is active,
+/// in the owner's declared grant order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AbilitySlot {
-    /// Slot index (the declared order position).
+    /// Bar position, contiguous from zero: the digit that selects this slot is
+    /// `slot + 1`. Only active declarations reach the bar, so this is the one
+    /// order the shell draws and the input layer reads.
+    pub slot: usize,
+    /// Position in the granted ability list, which the native use resolves.
+    /// It differs from [`Self::slot`] once a passive or reactive declaration
+    /// sits earlier in the grant list.
     pub index: usize,
     /// Ability blueprint id.
     pub id: String,
@@ -77,6 +84,18 @@ pub struct AbilitySlot {
     pub state: String,
     /// Whether a use is legal right now (a charge available, no live cooldown).
     pub ready: bool,
+}
+
+/// One selectable bar entry as the input layer sees it: the granted-list index
+/// the native use resolves and the declared targeting mode. Built from the
+/// same filtered slot list the shell draws, so digits, cursor and drawing can
+/// never disagree about which ability a slot names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarEntry {
+    /// Position in the granted ability list.
+    pub index: u16,
+    /// The ability's declared targeting mode.
+    pub target: AbilityTarget,
 }
 
 /// A pending telegraphed action.
@@ -100,6 +119,20 @@ pub struct UiSnapshot {
     /// The player-turn clock (one tick per submitted action).
     pub player_turns: u64,
     pub windup: Option<WindupView>,
+}
+
+impl UiSnapshot {
+    /// The selectable bar entries, in slot order: exactly the slots the shell
+    /// draws, each carrying its granted-list index for the native use.
+    pub fn bar(&self) -> Vec<BarEntry> {
+        self.abilities
+            .iter()
+            .map(|slot| BarEntry {
+                index: slot.index as u16,
+                target: slot.target,
+            })
+            .collect()
+    }
 }
 
 /// Build a redraw snapshot: lock the broker for reading, copy, unlock — the
@@ -204,8 +237,11 @@ fn read_player(
     (view, statuses, granted, resources)
 }
 
-/// Project the granted ability list into bar slots: display name and targeting
-/// mode from the content declaration, resource readout from the live pools.
+/// Project the granted ability list into bar slots, keeping only the
+/// declarations whose semantic kind is active. Passive and reactive
+/// declarations (and any id whose declaration cannot be resolved) never take a
+/// selectable slot, so a bar digit can only ever name an activatable ability.
+/// The remaining slots are contiguous from zero and stay in declared order.
 fn ability_slots(
     world: &World,
     granted: &[String],
@@ -213,38 +249,42 @@ fn ability_slots(
     now: i64,
 ) -> Vec<AbilitySlot> {
     let library = world.library().read().unwrap_or_else(|p| p.into_inner());
-    granted
-        .iter()
-        .enumerate()
-        .map(|(index, id)| {
-            let (name, target) = declaration(&library, id);
-            let (state, ready) = match resources.and_then(|r| r.state(id)) {
-                Some(pool) => {
-                    let charges = projected_charges(pool, now);
-                    let cooldown_left = (pool.cd_until - now).max(0);
-                    let ready = (pool.max <= 0 || charges > 0) && cooldown_left == 0;
-                    let state = if cooldown_left > 0 {
-                        format!("cd {cooldown_left}")
-                    } else if pool.max > 0 {
-                        format!("{charges}/{} ch", pool.max)
-                    } else {
-                        "ready".to_string()
-                    };
-                    (state, ready)
-                }
-                None => ("-".to_string(), false),
-            };
-            AbilitySlot {
-                index,
-                id: id.clone(),
-                name,
-                mode: mode_label(&target),
-                target,
-                state,
-                ready,
+    let mut slots: Vec<AbilitySlot> = Vec::new();
+    for (index, id) in granted.iter().enumerate() {
+        let (name, kind, target) = declaration(&library, id);
+        // Fail closed: only a declaration that plainly says active is
+        // activatable from the bar.
+        if kind != Some(AbilityKind::Active) {
+            continue;
+        }
+        let (state, ready) = match resources.and_then(|r| r.state(id)) {
+            Some(pool) => {
+                let charges = projected_charges(pool, now);
+                let cooldown_left = (pool.cd_until - now).max(0);
+                let ready = (pool.max <= 0 || charges > 0) && cooldown_left == 0;
+                let state = if cooldown_left > 0 {
+                    format!("cd {cooldown_left}")
+                } else if pool.max > 0 {
+                    format!("{charges}/{} ch", pool.max)
+                } else {
+                    "ready".to_string()
+                };
+                (state, ready)
             }
-        })
-        .collect()
+            None => ("-".to_string(), false),
+        };
+        slots.push(AbilitySlot {
+            slot: slots.len(),
+            index,
+            id: id.clone(),
+            name,
+            mode: mode_label(&target),
+            target,
+            state,
+            ready,
+        });
+    }
+    slots
 }
 
 /// The pool size a readout shows at `now`: the same integer accrual the native
@@ -257,17 +297,22 @@ fn projected_charges(pool: &ResourceState, now: i64) -> i64 {
     (pool.charges + steps.max(0)).min(pool.max)
 }
 
-/// An ability's display name and targeting mode from its declaration.
-fn declaration(library: &BlueprintLibrary, id: &str) -> (String, AbilityTarget) {
+/// An ability's display name, semantic kind and targeting mode from its
+/// declaration. An unresolvable id or payload fails closed with `kind: None`,
+/// so it never reaches the bar.
+fn declaration(
+    library: &BlueprintLibrary,
+    id: &str,
+) -> (String, Option<AbilityKind>, AbilityTarget) {
     let Some(blueprint) = library.get(id) else {
-        return (id.to_string(), AbilityTarget::User);
+        return (id.to_string(), None, AbilityTarget::User);
     };
     let Some(config) = blueprint.part(PART_ABILITY) else {
-        return (id.to_string(), AbilityTarget::User);
+        return (id.to_string(), None, AbilityTarget::User);
     };
     match config.clone().try_into::<Ability>() {
-        Ok(ability) => (ability.name, ability.target),
-        Err(_) => (id.to_string(), AbilityTarget::User),
+        Ok(ability) => (ability.name, Some(ability.kind), ability.target),
+        Err(_) => (id.to_string(), None, AbilityTarget::User),
     }
 }
 
@@ -318,11 +363,12 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_ability_blueprint_falls_back_to_its_id() {
+    fn a_missing_ability_blueprint_falls_back_to_its_id_and_no_kind() {
         let library = BlueprintLibrary::new();
         assert_eq!(
             declaration(&library, "Ability_Missing"),
-            ("Ability_Missing".to_string(), AbilityTarget::User)
+            ("Ability_Missing".to_string(), None, AbilityTarget::User),
+            "an unresolved declaration never counts as activatable"
         );
     }
 }

@@ -22,14 +22,15 @@ use hecs::Entity;
 use tessera::mods::{Overlay, apply_mod_patches, discover_sources};
 use tessera::scripting::ScriptBridge;
 use tessera::sim::{PlayerAction, Sim, build_cells_at};
-use tessera::ui::layout::WORLD_RECT;
+use tessera::ui::layout::{SLOT_ROW, WORLD_RECT};
 use tessera::ui::shell;
-use tessera::ui::snapshot;
+use tessera::ui::snapshot::{self, BarEntry};
 use tessera::ui::state::{self, StepCtx, UiEffect, UiKey, UiState};
 use tessera::ui::targeting::{self, CURSOR_CHAR, FOOTPRINT_CHAR, TARGET_CHAR};
 use tessera::ui::ui_chars;
 use tessera_core::abilities::{AbilityResources, PART_ABILITY_RESOURCES};
 use tessera_core::ecs::{EntityBroker, PartTypeId};
+use tessera_core::effects::{Abilities, PART_ABILITIES};
 use tessera_core::events::{Health, PART_HEALTH, PART_POSITION, Point, Position};
 use tessera_core::kinds::AbilityTarget;
 use tessera_core::tiles::TileRegistry;
@@ -144,7 +145,7 @@ impl Harness {
         StepCtx {
             actor: Some(self.sim.player_entity()),
             origin: Some(Point::new(x, y)),
-            modes: snapshot.abilities.iter().map(|slot| slot.target).collect(),
+            bar: snapshot.bar(),
             preview,
             ..StepCtx::default()
         }
@@ -174,7 +175,33 @@ impl Harness {
             .and_then(|r| r.state(ability).map(|s| s.charges))
             .unwrap_or(0)
     }
+
+    /// Replace the player's granted ability list, so a fixture can mix active,
+    /// passive and reactive declarations in one declared order.
+    fn grant(&self, abilities: &[&str]) {
+        let mut b = self.broker.write().unwrap();
+        b.insert_part(
+            self.sim.player_entity(),
+            PART_ABILITIES,
+            Box::new(Abilities {
+                list: abilities.iter().map(|id| id.to_string()).collect(),
+            }),
+        )
+        .expect("grant abilities");
+    }
 }
+
+/// A declared kit with two non-activatable declarations ahead of the active
+/// ones: passive Swordsmanship, reactive Riposte, then Shield Bash, passive
+/// Shield Training, Piercing Thrust and Sweeping Cut.
+const MIXED_KIT: [&str; 6] = [
+    "Ability_Swordsmanship",
+    "Ability_Riposte",
+    "Ability_ShieldBash",
+    "Ability_ShieldTraining",
+    "Ability_PiercingThrust",
+    "Ability_SweepingCut",
+];
 
 fn spawn_at(world: &World, broker: &mut EntityBroker, bp: &str, x: i32, y: i32) -> Entity {
     let e = world.spawn_blueprint(bp, broker).expect("spawn blueprint");
@@ -487,6 +514,143 @@ fn esc_leaves_the_cursor_without_submitting_or_spending_a_turn() {
     assert_eq!(ui, UiState::Play);
     assert_eq!(h.sim.player_turns_public(), turns, "no turn was spent");
     assert_eq!(h.hp(h.goblin), GOBLIN_HP);
+}
+
+#[test]
+fn only_active_declarations_take_a_contiguous_bar_slot() {
+    let h = Harness::new(None, (2, 2));
+    h.grant(&MIXED_KIT);
+    let snapshot = h.snapshot();
+    let slots: Vec<(usize, usize, &str, &str)> = snapshot
+        .abilities
+        .iter()
+        .map(|s| (s.slot, s.index, s.name.as_str(), s.mode.as_str()))
+        .collect();
+    assert_eq!(
+        slots,
+        vec![
+            (0, 2, "Shield Bash", "adjacent"),
+            (1, 4, "Piercing Thrust", "line 5"),
+            (2, 5, "Sweeping Cut", "area 1"),
+        ],
+        "only the active declarations become slots, numbered contiguously"
+    );
+    assert_eq!(
+        snapshot.bar(),
+        vec![
+            BarEntry {
+                index: 2,
+                target: AbilityTarget::Adjacent
+            },
+            BarEntry {
+                index: 4,
+                target: AbilityTarget::Line { range: 5 }
+            },
+            BarEntry {
+                index: 5,
+                target: AbilityTarget::Area { radius: 1 }
+            },
+        ],
+        "the input layer sees the same filtered order"
+    );
+
+    // The drawn bar numbers the same slots the digits select: exactly 1..3.
+    let targets = h.sim.renderables();
+    let world = build_cells_at(h.sim.map(), &h.tiles, &h.atlas, &targets, (0, 0));
+    let frame = shell::compose(&world, &snapshot, &h.atlas);
+    let drawn: Vec<char> = {
+        let mut row: Vec<(u32, char)> = frame
+            .iter()
+            .filter(|c| c.y == SLOT_ROW && c.x >= 2)
+            .filter_map(|c| h.atlas.char_of(c.glyph).map(|ch| (c.x, ch)))
+            .filter(|(_, ch)| ch.is_ascii_digit())
+            .collect();
+        row.sort_by_key(|(x, _)| *x);
+        row.into_iter().map(|(_, ch)| ch).collect()
+    };
+    assert_eq!(drawn, vec!['1', '2', '3'], "the bar draws 1..3, no more");
+}
+
+#[test]
+fn a_displayed_digit_targets_the_matching_active_ability_after_filtering() {
+    let mut h = Harness::new(None, (2, 2));
+    h.grant(&MIXED_KIT);
+    let turns = h.sim.player_turns_public();
+
+    // Slot 1 is the third granted ability: the two declarations ahead of it are
+    // passive and reactive, so they never reached the bar.
+    let mut ui = UiState::Play;
+    assert!(h.press(&mut ui, UiKey::Digit(1)).is_empty());
+    let UiState::Targeting(targeting) = &ui else {
+        panic!("slot 1 opens the cursor");
+    };
+    assert_eq!(targeting.slot, 2, "the use names the granted entry");
+    assert_eq!(targeting.cursor, Point::new(1, 1));
+    let preview = h.sim.target_preview(targeting.mode, Some(targeting.cursor));
+    assert_eq!(preview.targets().collect::<Vec<_>>(), vec![h.goblin]);
+
+    let before = h.hp(h.goblin);
+    let action = submitted(&h.press(&mut ui, UiKey::Confirm)).expect("a submitted action");
+    assert_eq!(
+        action,
+        PlayerAction::UseAbility {
+            index: 2,
+            target: h.goblin,
+            at: None
+        }
+    );
+    let report = h.sim.submit_action(action).expect("turn resolves");
+    assert!(report.charged, "a displayed digit spends the turn");
+    assert_eq!(h.charges(h.sim.player_entity(), "Ability_ShieldBash"), 2);
+    assert!(h.hp(h.goblin) < before, "the bash landed");
+    assert_eq!(
+        h.sim.player_turns_public(),
+        turns + 1,
+        "exactly one turn, from the displayed slot"
+    );
+
+    // A digit past the filtered bar cannot name an excluded declaration.
+    let turns = h.sim.player_turns_public();
+    for digit in 4..=6 {
+        let mut ui = UiState::Play;
+        assert!(
+            h.press(&mut ui, UiKey::Digit(digit)).is_empty(),
+            "digit {digit} is past the last slot"
+        );
+        assert_eq!(ui, UiState::Play);
+    }
+    assert_eq!(h.sim.player_turns_public(), turns, "no turn was spent");
+}
+
+#[test]
+fn an_owner_with_no_active_abilities_renders_safely_and_no_digit_selects() {
+    let h = Harness::new(None, (2, 2));
+    // Only a passive and a reactive declaration: the bar has no slots at all.
+    h.grant(&["Ability_Swordsmanship", "Ability_Riposte"]);
+    let snapshot = h.snapshot();
+    assert!(snapshot.abilities.is_empty(), "no activatable ability");
+    assert!(snapshot.bar().is_empty());
+
+    let turns = h.sim.player_turns_public();
+    for digit in 1..=3 {
+        let mut ui = UiState::Play;
+        assert!(h.press(&mut ui, UiKey::Digit(digit)).is_empty());
+        assert_eq!(ui, UiState::Play, "no cursor, no use");
+    }
+    assert_eq!(h.sim.player_turns_public(), turns, "no turn was spent");
+
+    // The empty bar still composes a full frame and draws no slot digits.
+    let targets = h.sim.renderables();
+    let world = build_cells_at(h.sim.map(), &h.tiles, &h.atlas, &targets, (0, 0));
+    let frame = shell::compose(&world, &snapshot, &h.atlas);
+    assert!(!frame.is_empty());
+    let digits = frame
+        .iter()
+        .filter(|c| c.y == SLOT_ROW && c.x >= 2)
+        .filter_map(|c| h.atlas.char_of(c.glyph))
+        .filter(|ch| ch.is_ascii_digit())
+        .count();
+    assert_eq!(digits, 0, "an empty bar draws no slot digits");
 }
 
 #[test]
