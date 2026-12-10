@@ -10,10 +10,12 @@
 //! dispatches events, advances the clock or mutates a part, so an unchanged
 //! simulation always composes byte-identical cells.
 
+pub mod dialog;
 pub mod layout;
 pub mod panel;
 pub mod shell;
 pub mod snapshot;
+pub mod state;
 
 /// Box-drawing and block glyphs the panels are built from. The rest of the UI
 /// text is plain printable ASCII, which the atlas carries for every letter,

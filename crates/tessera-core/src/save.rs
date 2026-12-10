@@ -1027,6 +1027,57 @@ pub fn sweep_stale_tmp(dir: &Path) -> std::io::Result<usize> {
     Ok(removed)
 }
 
+/// One save file found by [`list_saves`]: the console-facing name (the file
+/// stem), its path, and its modification time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveEntry {
+    /// The name the console and the UI pass to `load` (`<name>.tess` → `name`).
+    pub name: String,
+    /// The full path of the save file.
+    pub path: PathBuf,
+    /// Last modification time, when the filesystem reports one.
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// List the save files in `dir`: regular `*.tess` files only (temp fragments and
+/// rotated `.bak` copies are skipped), newest modification first and name
+/// ascending for equal timestamps. A missing or unreadable directory lists
+/// nothing — a read-only scan that never fails the caller.
+pub fn list_saves(dir: &Path) -> Vec<SaveEntry> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return Vec::new(),
+    };
+    let mut saves = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        if !file_name.ends_with(".tess") || is_stale_tmp_name(&file_name) {
+            continue;
+        }
+        let name = file_name.trim_end_matches(".tess").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        saves.push(SaveEntry {
+            name,
+            modified: entry.metadata().ok().and_then(|m| m.modified().ok()),
+            path: entry.path(),
+        });
+    }
+    // Newest first; equal timestamps fall back to the name so the order is
+    // stable across filesystems with coarse mtime resolution.
+    saves.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    saves
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1612,5 +1663,44 @@ mod tests {
             ),
             Err(other) => panic!("expected UnserializablePart, got {other:?}"),
         }
+    }
+
+    /// `list_saves` reads names off the filenames: only `*.tess` files are
+    /// saves, temp fragments and `.bak` rotations are not, and the newest file
+    /// comes first.
+    #[test]
+    fn list_saves_returns_tess_files_newest_first() {
+        let dir = std::env::temp_dir().join(format!(
+            "tessera-list-saves-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&dir).expect("create dir");
+        // Write in order: oldest "alpha", newer "beta", then the files a save
+        // directory accumulates but never lists.
+        fs::write(dir.join("alpha.tess"), b"x").expect("write alpha");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(dir.join("beta.tess"), b"x").expect("write beta");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(dir.join("alpha.tess.bak"), b"x").expect("write bak");
+        fs::write(dir.join("beta.tess.tmp.123"), b"x").expect("write tmp");
+        fs::write(dir.join("notes.txt"), b"x").expect("write other");
+
+        let saves = list_saves(&dir);
+        let names: Vec<&str> = saves.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["beta", "alpha"], "newest first, saves only");
+        for entry in &saves {
+            assert!(entry.path.ends_with(format!("{}.tess", entry.name)));
+            assert!(entry.modified.is_some(), "a save lists its mtime");
+        }
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    /// A missing directory is an empty list, not an error (the title screen
+    /// asks for saves before the first one exists).
+    #[test]
+    fn list_saves_of_a_missing_directory_is_empty() {
+        let dir = std::env::temp_dir().join("tessera-list-saves-does-not-exist");
+        assert!(list_saves(&dir).is_empty());
     }
 }
