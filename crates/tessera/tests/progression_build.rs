@@ -183,15 +183,11 @@ fn level_five_knight_trains_ranks_two_and_three_to_the_budget() {
         blade_three.granted
     );
 
-    for (skill, teacher) in [
-        ("Skill_ShieldCraft", "Teacher_MasterShieldCraft"),
-        ("Skill_Bulwark", "Teacher_MasterBulwark"),
-        ("Skill_Chivalry", "Teacher_MasterChivalry"),
-    ] {
+    for skill in ["Skill_ShieldCraft", "Skill_Bulwark", "Skill_Chivalry"] {
         for expected in 2..=3 {
             let out = f
                 .sim
-                .train_rank(&f.world, teacher, skill)
+                .train_rank(&f.world, "Teacher_MasterBlade", skill)
                 .expect("teacher purchase");
             assert_eq!(out.rank, expected, "{skill} rank {expected}");
         }
@@ -251,7 +247,7 @@ fn teacher_cap_and_overdraft_refuse_without_writing() {
     // Shield Craft II..IV costs 1 + 2 + 4 = 7; the budget holds 9 after Blade.
     for _ in 0..3 {
         f.sim
-            .train_rank(&f.world, "Teacher_MasterShieldCraft", "Skill_ShieldCraft")
+            .train_rank(&f.world, "Teacher_MasterBlade", "Skill_ShieldCraft")
             .expect("Shield Craft up to the cap");
     }
     assert_eq!(progression(&f.sim, player).skill_points, 2);
@@ -259,13 +255,13 @@ fn teacher_cap_and_overdraft_refuse_without_writing() {
     // can, so buy II first and check the exact boundary instead.
     let two = f
         .sim
-        .train_rank(&f.world, "Teacher_MasterChivalry", "Skill_Chivalry")
+        .train_rank(&f.world, "Teacher_MasterBlade", "Skill_Chivalry")
         .expect("Chivalry II");
     assert_eq!(two.cost, 1);
     assert_eq!(two.remaining, 1);
     let refused = f
         .sim
-        .train_rank(&f.world, "Teacher_MasterChivalry", "Skill_Chivalry")
+        .train_rank(&f.world, "Teacher_MasterBlade", "Skill_Chivalry")
         .expect_err("rank III costs 2 with 1 point left");
     assert!(
         refused.contains("exceeds"),
@@ -286,10 +282,11 @@ fn teacher_offering_is_checked_and_live_ids_resolve() {
         .expect("create");
     let player = created.entity;
 
+    // The abstract teacher base carries an empty syllabus, so it offers nothing.
     let refused = f
         .sim
-        .train_rank(&f.world, "Teacher_MasterBlade", "Skill_ShieldCraft")
-        .expect_err("the blade master offers only Blade");
+        .train_rank(&f.world, "Teacher", "Skill_ShieldCraft")
+        .expect_err("a teacher with no syllabus offers nothing");
     assert!(
         refused.contains("does not teach"),
         "the refusal names the teacher: {refused}"

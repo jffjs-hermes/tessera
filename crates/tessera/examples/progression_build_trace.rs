@@ -120,14 +120,22 @@ fn main() {
     run(&mut sim, &ctx, "spawn Teacher_MasterBlade");
     run(&mut sim, &ctx, &format!("xp {player} 1000"));
     run(&mut sim, &ctx, &format!("stats {player}"));
-    for (skill, teacher) in [
-        ("Skill_Blade", "Teacher_MasterBlade"),
-        ("Skill_ShieldCraft", "Teacher_MasterShieldCraft"),
-        ("Skill_Bulwark", "Teacher_MasterBulwark"),
-        ("Skill_Chivalry", "Teacher_MasterChivalry"),
+    for skill in [
+        "Skill_Blade",
+        "Skill_ShieldCraft",
+        "Skill_Bulwark",
+        "Skill_Chivalry",
     ] {
-        run(&mut sim, &ctx, &format!("train {skill} {teacher}"));
-        run(&mut sim, &ctx, &format!("train {skill} {teacher}"));
+        run(
+            &mut sim,
+            &ctx,
+            &format!("train {skill} Teacher_MasterBlade"),
+        );
+        run(
+            &mut sim,
+            &ctx,
+            &format!("train {skill} Teacher_MasterBlade"),
+        );
     }
     run(&mut sim, &ctx, "progression");
     run(&mut sim, &ctx, "give Item_Tome_Basics");
