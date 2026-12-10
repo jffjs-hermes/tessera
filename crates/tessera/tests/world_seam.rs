@@ -19,7 +19,7 @@ use tessera::scripting::ScriptBridge;
 use tessera::sim::{PlayerAction, Sim};
 use tessera_core::ecs::EntityBroker;
 use tessera_core::events::Point;
-use tessera_core::vfs::DirVfs;
+use tessera_core::vfs::{DirVfs, Vfs};
 use tessera_core::world::{RenderTile, World};
 use tessera_core::zone::Zone;
 
