@@ -49,7 +49,9 @@ use crate::world::RenderTile;
 /// keep their duration window, stack counter and payload value); v3 saves are
 /// rejected the same way.
 /// 4 → 5: `Progression` joins the whitelist as persistent build state
-/// (experience, unspent points, study accumulator); v4 saves are rejected.
+/// (experience, unspent points, study accumulator), and the class/race/teacher
+/// preset parts join it too (a restored character keeps its discount pricing
+/// and a restored teacher keeps its syllabus); v4 saves are rejected.
 pub const SAVE_FORMAT_VERSION: u32 = 5;
 
 /// Four-byte magic that identifies a Tessera save file.
@@ -439,6 +441,90 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
                 v,
             )
         },
+    );
+
+    // The class/race/teacher presets a created character and its teachers carry
+    // are persistent build state too: after a load the sim cannot re-spawn the
+    // blueprint, so the discount pricing, the teacher syllabus and the race
+    // adjustments must be carried in the snapshot or the restored character
+    // silently loses its class. One flat table each, typed on restore.
+    hooks.register(
+        crate::progression::PART_CLASS,
+        |part| {
+            let p = part
+                .as_any()
+                .downcast_ref::<crate::progression::Class>()
+                .ok_or_else(|| not_a(crate::progression::PART_CLASS, "Class"))?;
+            Ok(toml::Value::Table(toml::map::Map::from_iter([
+                ("name".into(), toml::Value::String(p.name.clone())),
+                (
+                    "class_skill".into(),
+                    toml::Value::String(p.class_skill.clone()),
+                ),
+                (
+                    "skills".into(),
+                    toml::Value::Array(p.skills.iter().cloned().map(toml::Value::String).collect()),
+                ),
+                (
+                    "discount_per_rank".into(),
+                    toml::Value::Integer(p.discount_per_rank),
+                ),
+            ])))
+        },
+        |v| typed_restore::<crate::progression::Class>(crate::progression::PART_CLASS, v),
+    );
+
+    hooks.register(
+        crate::progression::PART_RACE,
+        |part| {
+            let p = part
+                .as_any()
+                .downcast_ref::<crate::progression::Race>()
+                .ok_or_else(|| not_a(crate::progression::PART_RACE, "Race"))?;
+            let adjustments = p
+                .attribute_adjustments
+                .iter()
+                .map(|(name, value)| (name.as_str().to_string(), toml::Value::Integer(*value)))
+                .collect();
+            Ok(toml::Value::Table(toml::map::Map::from_iter([
+                ("name".into(), toml::Value::String(p.name.clone())),
+                (
+                    "attribute_adjustments".into(),
+                    toml::Value::Table(adjustments),
+                ),
+                (
+                    "skill_points_bonus".into(),
+                    toml::Value::Integer(p.skill_points_bonus),
+                ),
+                (
+                    "traits".into(),
+                    toml::Value::Array(p.traits.iter().cloned().map(toml::Value::String).collect()),
+                ),
+            ])))
+        },
+        |v| typed_restore::<crate::progression::Race>(crate::progression::PART_RACE, v),
+    );
+
+    hooks.register(
+        crate::progression::PART_TEACHER,
+        |part| {
+            let p = part
+                .as_any()
+                .downcast_ref::<crate::progression::Teacher>()
+                .ok_or_else(|| not_a(crate::progression::PART_TEACHER, "Teacher"))?;
+            Ok(toml::Value::Table(toml::map::Map::from_iter([
+                ("name".into(), toml::Value::String(p.name.clone())),
+                (
+                    "tier".into(),
+                    toml::Value::String(p.tier.as_str().to_string()),
+                ),
+                (
+                    "skills".into(),
+                    toml::Value::Array(p.skills.iter().cloned().map(toml::Value::String).collect()),
+                ),
+            ])))
+        },
+        |v| typed_restore::<crate::progression::Teacher>(crate::progression::PART_TEACHER, v),
     );
 
     // The per-ability resource state: one pool per granted ability, keyed by

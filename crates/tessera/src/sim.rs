@@ -195,6 +195,22 @@ impl Sim {
         })
     }
 
+    /// The cumulative experience required to reach `level` from level 1 (the
+    /// inverse of the per-crossing cost curve). `0` for level 1 or below.
+    pub fn xp_to_reach_level(&self, level: i64) -> i64 {
+        if level <= 1 {
+            return 0;
+        }
+        let tuning = self.ctx.progression_tuning;
+        // Each crossing L -> L+1 costs base * L, so the cumulative total is
+        // base * (1 + 2 + ... + (level - 1)) = base * level * (level - 1) / 2.
+        tuning
+            .xp_per_level_base
+            .saturating_mul(level)
+            .saturating_mul(level - 1)
+            / 2
+    }
+
     /// Commit a rank purchase through the native invariant seam. `cost` is the
     /// policy-computed net price; the engine validates the ladder, the rank cap
     /// and the balance before anything is written.
@@ -1820,6 +1836,13 @@ impl Sim {
         // before the next scheduled action.
         sim.recompute_live();
         Ok(sim)
+    }
+
+    /// Draw `n` values from a named RNG stream. Deterministic replay tooling and
+    /// tests use this to compare stream positions across runs; the stream is the
+    /// same one the simulation draws from for its label.
+    pub fn stream_draw(&mut self, label: &str, n: u32) -> Vec<u32> {
+        (0..n).map(|_| self.ctx.stream(label).next_u32()).collect()
     }
 
     /// Submit one player action: run the scheduler until the player's turn

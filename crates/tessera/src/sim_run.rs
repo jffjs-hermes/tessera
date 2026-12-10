@@ -213,6 +213,41 @@ pub struct BuildHead {
     /// VFS path of the policy script this build runs (e.g.
     /// `sim/policies/knight_expert.luau`).
     pub policy: String,
+    /// Optional progression preset: the character's build state established
+    /// before turn 0. When present, the run is a pure function of the preset
+    /// too, and the report echoes it beside the seed.
+    #[serde(default)]
+    pub progression: Option<BuildProgression>,
+}
+
+fn default_build_level() -> i64 {
+    1
+}
+
+/// The progression preset in a build file: the race, the level reached through
+/// the native experience path, the final learned ranks, and the purchase
+/// decisions that fund those ranks. All integer data, applied through the same
+/// creation and rank-commit seams the console uses, so a preset is
+/// reproducible and RNG-free.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildProgression {
+    /// A `Race_*` blueprint id (the same presets character creation resolves).
+    pub race: String,
+    /// The character level established through the experience threshold path.
+    #[serde(default = "default_build_level")]
+    pub level: i64,
+    /// The final learned rank per `Skill_*` id, checked after the purchases.
+    #[serde(default)]
+    pub ranks: BTreeMap<String, i64>,
+    /// The purchase decisions, as `[skill, rank]` pairs advanced one rung at a
+    /// time through the teacher stub. Their sum funds the final rank map.
+    #[serde(default)]
+    pub spent: Vec<(String, i64)>,
+    /// The attribute choice a Human character requires at creation (ignored for
+    /// races that take no choice).
+    #[serde(default)]
+    pub attribute: Option<String>,
 }
 
 impl BuildSpec {
@@ -340,7 +375,7 @@ pub fn run_one(
         )?;
         Ok(e)
     };
-    let player = spawn(&build.build.blueprint, scenario.player_spawn)?;
+    let mut player = spawn(&build.build.blueprint, scenario.player_spawn)?;
     let mut enemies: Vec<Entity> = Vec::new();
     for group in &scenario.enemies {
         for cell in &group.spawn_cells {
@@ -356,6 +391,13 @@ pub fn run_one(
         None,
     );
     sim.reseed(seed);
+    // Establish the build state before turn 0. The preset goes through the same
+    // creation and rank-commit seams the console uses, so the run stays a pure
+    // function of (seed, scenario, build) with the build carrying progression.
+    if let Some(preset) = &build.build.progression {
+        player = apply_build_progression(&mut sim, &world, &build.build.blueprint, preset)
+            .map_err(|e| anyhow::anyhow!("build {}: {e}", build.build.id))?;
+    }
     for e in &enemies {
         sim.schedule_actor(*e).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
@@ -428,6 +470,93 @@ pub fn run_one(
     })
 }
 
+/// The master-tier teacher stub the campaign builds buy from (the one teacher
+/// the slice ships).
+const BUILD_TEACHER: &str = "Teacher_MasterBlade";
+
+fn rank_of(sim: &Sim, entity: Entity, skill: &str) -> i64 {
+    let broker = sim.broker().read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<tessera_core::abilities::Skills>(
+            entity,
+            &tessera_core::ecs::PartTypeId::new(tessera_core::abilities::PART_SKILLS),
+        )
+        .map(|s| s.rank(skill))
+        .unwrap_or(0)
+}
+
+fn level_of(sim: &Sim, entity: Entity) -> i64 {
+    let broker = sim.broker().read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<tessera_core::stats::Level>(
+            entity,
+            &tessera_core::ecs::PartTypeId::new(tessera_core::stats::PART_LEVEL),
+        )
+        .map(|l| l.level)
+        .unwrap_or(1)
+}
+
+/// Apply a build's progression preset to `sim` and return the resulting player.
+/// Creation establishes the race, the rank-I kit and the starting budget; the
+/// experience path reaches the preset level; the recorded purchases advance the
+/// ranks through the native invariant seam. No RNG is consumed, so the run's
+/// seeded streams are untouched by the preset.
+pub fn apply_build_progression(
+    sim: &mut Sim,
+    world: &World,
+    class_id: &str,
+    preset: &BuildProgression,
+) -> anyhow::Result<Entity> {
+    let created = sim
+        .create_character(world, class_id, &preset.race, preset.attribute.as_deref())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let entity = created.entity;
+
+    let level = preset.level.max(1);
+    let needed = sim.xp_to_reach_level(level);
+    if needed > 0 {
+        sim.award_xp(entity, needed, tessera_core::events::XpSource::Console)
+            .map_err(|e| anyhow::anyhow!("experiencing to level {level}: {e}"))?;
+    }
+    let reached = level_of(sim, entity);
+    anyhow::ensure!(
+        reached == level,
+        "preset level {level} but the experience path reached {reached}"
+    );
+
+    for (skill, target) in &preset.spent {
+        let target = *target;
+        anyhow::ensure!(
+            (0..=tessera_core::abilities::MAX_RANK).contains(&target),
+            "purchase '{skill}' targets rank {target} outside the shared cap"
+        );
+        loop {
+            let current = rank_of(sim, entity, skill);
+            if current >= target {
+                break;
+            }
+            let out = sim
+                .train_rank(world, BUILD_TEACHER, skill)
+                .map_err(|e| anyhow::anyhow!("purchase '{skill}' to rank {target}: {e}"))?;
+            anyhow::ensure!(
+                out.rank == current + 1,
+                "purchase '{skill}' advanced to rank {} (expected {})",
+                out.rank,
+                current + 1
+            );
+        }
+    }
+
+    for (skill, declared) in &preset.ranks {
+        let actual = rank_of(sim, entity, skill);
+        anyhow::ensure!(
+            actual == *declared,
+            "preset declares '{skill}' at rank {declared}, purchases reached {actual}"
+        );
+    }
+    Ok(entity)
+}
+
 fn hp_of(broker: &EntityBroker, entity: Entity) -> Option<i64> {
     broker
         .typed_part::<Health>(entity, &PART_HEALTH.into())
@@ -463,6 +592,60 @@ pub fn report_json(results: &[RunResult], summary: &SimSummary, policy: &str, se
         policy, seed
     ));
     text
+}
+
+/// The batch report with the build's identity and its progression decision
+/// section echoed verbatim beside the seed, so a run records the build state it
+/// is a pure function of, not just the seed. Identical inputs therefore produce
+/// byte-identical reports including the recorded build decisions.
+pub fn report_json_build(
+    results: &[RunResult],
+    summary: &SimSummary,
+    build: &BuildSpec,
+    seed: u64,
+) -> String {
+    let mut text = String::new();
+    for r in results {
+        text.push_str(&r.to_json());
+        text.push('\n');
+    }
+    text.push_str(&summary.to_json());
+    let progression = match &build.build.progression {
+        Some(p) => progression_json(p),
+        None => "null".to_string(),
+    };
+    text.push_str(&format!(
+        "\n{{\"policy\":\"{}\",\"seed\":{},\"build\":{{\"id\":\"{}\",\"progression\":{}}}}}",
+        build.build.policy, seed, build.build.id, progression
+    ));
+    text
+}
+
+/// One deterministic JSON object for a progression preset. The rank map is a
+/// sorted map, so the text is stable across platforms and runs.
+fn progression_json(p: &BuildProgression) -> String {
+    let ranks: Vec<String> = p
+        .ranks
+        .iter()
+        .map(|(k, v)| format!("\"{k}\":{v}"))
+        .collect();
+    let spent: Vec<String> = p
+        .spent
+        .iter()
+        .map(|(k, v)| format!("[\"{k}\",{v}]"))
+        .collect();
+    let attribute = match &p.attribute {
+        Some(a) => format!("\"{a}\""),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"race\":\"{}\",\"level\":{},\"attribute\":{},\"ranks\":{{{}}},\"spent\":[{}]}}",
+        p.race,
+        p.level,
+        attribute,
+        ranks.join(","),
+        spent.join(",")
+    )
 }
 
 /// Aggregate a batch: the summary appended after the per-run rows.
