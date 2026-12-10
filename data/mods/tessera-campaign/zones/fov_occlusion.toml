@@ -1,0 +1,36 @@
+# Fixed arena for watching field of view: a player room, a wall column with a
+# single door at x == 9, a guard room, and three free-standing pillar cells. The
+# player starts in the left room on the door row, so the room beyond the wall
+# is dark except for the strip of cells the doorway admits. Walk the player
+# onto or past the door to widen that strip; stand beside a pillar to see its
+# corner shadow. Nothing here generates terrain, so the shapes are exact.
+id = "fov_occlusion"
+
+[gen]
+type = "ascii"
+start = { x = 3, y = 7 }
+
+[gen.glyphs]
+"." = "terrain.floor"
+"#" = "terrain.wall"
+
+[gen.ascii]
+rows = [
+  "######################",
+  "#........#...........#",
+  "#........#...........#",
+  "#........#....#......#",
+  "#........#....#......#",
+  "#........#...........#",
+  "#........#...........#",
+  "#....................#",
+  "#........#...........#",
+  "#........#...........#",
+  "#........#....#......#",
+  "#........#...........#",
+  "#........#...........#",
+  "######################",
+]
+
+[spawns]
+start = "Player"

@@ -218,6 +218,9 @@ struct Content {
     /// after content load. Used by the console `save`/`load` commands AND the
     /// `--load` startup flag, so both share the exact same whitelist registry.
     save_hooks: tessera_core::save::SaveHooks,
+    /// Every zone the composed content set declares, base and mods() alike, so
+    /// a zone shipped by a mod is reachable by `--zone` exactly like a base one.
+    zones: tessera_core::zone::WorldMap,
 }
 
 /// Build the world: register the engine's known part types and the dynamic
@@ -299,6 +302,9 @@ fn load_content(data: &std::path::Path, mods: &std::path::Path) -> Result<Conten
     // The overlay = base as the bottom layer, then each mod above it.
     let overlay = tessera::mods::Overlay::new(Box::new(base_vfs), &registry);
     let tiles = TileRegistry::load(&overlay)?;
+    // Zones resolve from the same overlay, so a mod that ships a zone (a fixed
+    // scenario arena, say) is loadable by id like base content.
+    let zones = load_zones(&overlay, &tiles)?;
     let mut chars = tiles.glyph_chars();
     chars.push('?');
     // The UI's fixed charset joins the tile-derived glyphs in the same atlas,
@@ -333,6 +339,7 @@ fn load_content(data: &std::path::Path, mods: &std::path::Path) -> Result<Conten
         bridge,
         mod_ids,
         save_hooks,
+        zones,
     })
 }
 
@@ -690,14 +697,9 @@ impl App {
     /// message-log column around them from one owned snapshot, and an open
     /// panel is drawn over the frame.
     fn build_cells(&self) -> Vec<Cell> {
-        let targets = self.sim.renderables();
-        let world = sim::build_cells_at(
-            self.sim.map(),
-            &self.content.tiles,
-            &self.content.atlas,
-            &targets,
-            (0, 0),
-        );
+        let world = self
+            .sim
+            .drawn_cells(&self.content.tiles, &self.content.atlas);
         let snapshot = ui::snapshot::build(&self.sim, &self.content.world);
         // An open aim cursor paints its footprint, its targeted entity and the
         // cursor itself over the world viewport; the native queries supply
@@ -1053,14 +1055,14 @@ fn main() -> anyhow::Result<()> {
         )
     })?;
 
-    // Load the world pack and resolve the zone to simulate: `--zone <id>`, or
-    // the single zone when none was requested (fail-closed otherwise).
-    let vfs = DirVfs::new(&args.data);
-    let world_map = load_zones(&vfs, &content.tiles)
-        .with_context(|| format!("loading zones from {}", args.data.display()))?;
-    let zone = world_map
+    // Resolve the zone to simulate: `--zone <id>`, or the single zone when none
+    // was requested (fail-closed otherwise). Zones come from the composed
+    // content set, so a mod's fixed arena is selectable by id.
+    let zone = content
+        .zones
         .resolve(args.zone.as_deref())
-        .with_context(|| format!("resolving zone for {}", args.data.display()))?;
+        .with_context(|| format!("resolving zone for {}", args.data.display()))?
+        .clone();
     for id in zone.missing_tile_ids(&content.tiles) {
         tracing::warn!("zone uses tile id {id:?} with no definition (will draw as '?')");
     }
@@ -1070,7 +1072,7 @@ fn main() -> anyhow::Result<()> {
     // so the layout is inspectable without a window. `--ui-panel` opens one of
     // the panels first so the menus are inspectable the same way.
     if let Some(waits) = args.ui_frame {
-        let mut sim = build_sim(&content, zone)?;
+        let mut sim = build_sim(&content, &zone)?;
         // The same startup hooks the headless and windowed paths run, so a
         // dumped frame can show the state `--exec`/`--load` set up.
         startup_console(&mut sim, &content, &args);
@@ -1136,9 +1138,7 @@ fn main() -> anyhow::Result<()> {
                 "--ui-panel {other:?}: expected title|pause|inventory|sheet|creation|saves|targeting|adjacent|line|area"
             ),
         };
-        let targets = sim.renderables();
-        let world =
-            sim::build_cells_at(sim.map(), &content.tiles, &content.atlas, &targets, (0, 0));
+        let world = sim.drawn_cells(&content.tiles, &content.atlas);
         let snap = ui::snapshot::build(&sim, &content.world);
         let saves: Vec<String> = tessera_core::save::list_saves(&args.save_dir)
             .into_iter()
@@ -1186,7 +1186,7 @@ fn main() -> anyhow::Result<()> {
 
     // Headless path: no window, no event loop, no winit. Deterministic output.
     if let Some(n) = args.headless {
-        let mut sim = build_sim(&content, zone)?;
+        let mut sim = build_sim(&content, &zone)?;
         // Startup --load first (replaces live state from a save), then each
         // --exec line runs BEFORE the scripted actions and prints to stdout —
         // the headless console run contract.
@@ -1194,6 +1194,16 @@ fn main() -> anyhow::Result<()> {
 
         let map_text = sim.run_headless(&content.tiles, n);
         print!("{map_text}");
+        // The same frame the windowed build draws from the player's visible
+        // set: cells outside the view print as spaces, so a wall's shadow is
+        // visible on the text map rather than inferred from a log line.
+        println!(
+            "visible map (player view, unseen cells blank):\n{}",
+            sim.text_map_visible(&content.tiles)
+        );
+        // The sight readout: for each entity, whether the player sees it (the
+        // drawn answer) and whether it sees the player (the detection input).
+        println!("sight (drawn / detection):\n{}", sim.demo_sight_lines());
         for line in &sim.log {
             println!("{line}");
         }
@@ -1237,7 +1247,7 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let mut sim = build_sim(&content, zone)?;
+    let mut sim = build_sim(&content, &zone)?;
     // Apply --load / --exec at windowed startup too (the run contract is
     // identical; only the transcript rendering differs and comes later).
     startup_console(&mut sim, &content, &args);

@@ -2597,6 +2597,100 @@ impl Sim {
             .join("\n")
     }
 
+    /// The headless twin of the windowed draw path: the frame's cells for the
+    /// player's current view — visible terrain, and the entities standing on
+    /// visible cells, in row-major order. Everything outside the player's
+    /// derived visible set is omitted, so this returns fewer than
+    /// `width * height` cells whenever the map is partly out of sight.
+    ///
+    /// A pure reader, like [`Sim::visible_cells`]. It exists so the renderer
+    /// and the headless frame consumer take their visibility from the same
+    /// native query and cannot drift apart.
+    pub fn drawn_cells(&self, tiles: &TileRegistry, atlas: &Atlas) -> Vec<Cell> {
+        let visible = self.visible_cells(self.player).unwrap_or_default();
+        build_visible_cells_at(
+            &self.ctx.map,
+            tiles,
+            atlas,
+            &self.renderables(),
+            &visible,
+            (0, 0),
+        )
+    }
+
+    /// The map as the player's view draws it: a glyph where a cell is visible,
+    /// a space where it is not. The drawn cells of [`Sim::drawn_cells`] and
+    /// this text agree cell for cell, which is what makes a headless run
+    /// evidence of what the windowed frame shows.
+    pub fn text_map_visible(&self, tiles: &TileRegistry) -> String {
+        let floor = tile_glyph(tiles, "terrain.floor");
+        let wall = tile_glyph(tiles, "terrain.wall");
+        let width = self.ctx.map.width;
+        let height = self.ctx.map.height;
+        let visible = self.visible_cells(self.player).unwrap_or_default();
+        let mut grid: Vec<char> = vec![' '; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                if !visible.contains(&Point::new(x as i32, y as i32)) {
+                    continue;
+                }
+                grid[y * width + x] = if self.ctx.map.is_walkable(x as i32, y as i32) {
+                    floor
+                } else {
+                    wall
+                };
+            }
+        }
+        for t in self.renderables() {
+            let (x, y) = (t.x as usize, t.y as usize);
+            if x < width && y < height && visible.contains(&Point::new(t.x, t.y)) {
+                grid[y * width + x] = tile_glyph(tiles, &t.tile);
+            }
+        }
+        let mut s = String::with_capacity(grid.len() + height);
+        for y in 0..height {
+            s.extend(&grid[y * width..(y + 1) * width]);
+            s.push('\n');
+        }
+        s
+    }
+
+    /// One line per positioned entity naming what the two native sight queries
+    /// report right now: whether the player can see it, and whether it can see
+    /// the player. These are the same per-cell questions the detection policy
+    /// consumes, so the line shows occlusion standing in front of detection
+    /// rather than a proximity reading.
+    pub fn demo_sight_lines(&self) -> String {
+        use tessera_core::events::{PART_POSITION as PART_POS, Position as Pos};
+        let mut positions: Vec<(u64, Entity, i32, i32)> = {
+            let b = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            b.entities_with_part(PART_POS)
+                .into_iter()
+                .filter_map(|e| {
+                    let id = e.to_bits().get();
+                    let pos = b.typed_part::<Pos>(e, &PART_POS.into())?;
+                    Some((id, e, pos.x, pos.y))
+                })
+                .collect()
+        };
+        positions.sort_by_key(|(id, _, _, _)| *id);
+        if positions.is_empty() {
+            return "(no positioned entities)".to_string();
+        }
+        let (px, py) = self.position();
+        let mut rows: Vec<String> = Vec::with_capacity(positions.len());
+        for (id, entity, x, y) in positions {
+            let sees = self.is_visible(self.player, x, y);
+            // Whether the entity's own view covers the player's cell, i.e. the
+            // question the detection policy asks before it reacts.
+            let seen_by = self.is_visible(entity, px, py);
+            rows.push(format!(
+                "sight id={id} ({x},{y}) drawn={sees} sees_player={seen_by}"
+            ));
+        }
+        rows.join("\n")
+    }
+
     /// Schedule an already-spawned entity as a clock actor (the batch-runner
     /// seam: a scenario spawns several enemies before the clock starts, and
     /// each of them takes ordinary scheduled turns through its policy).
@@ -2909,6 +3003,60 @@ pub fn build_cells_at(
         .into_iter()
         .map(|c| c.expect("every cell is set after terrain + overlay"))
         .collect()
+}
+
+/// [`build_cells_at`] restricted to a viewer's visible set: a cell outside the
+/// set emits nothing at all, so unseen terrain and unseen entities never reach
+/// the renderer.
+///
+/// `visible` is the native shadowcast result for the viewer (see
+/// [`Sim::visible_cells`]); this function neither derives nor widens it and
+/// consults no script. An entity is drawn only when the cell it stands on is
+/// visible, and it still replaces the terrain tile beneath it, exactly as in
+/// the unfiltered form.
+///
+/// The emitted cells are in row-major order (`y`, then `x`), which keeps the
+/// draw order stable across frames for an unchanged view and makes the frame a
+/// pure function of (map, tiles, targets, visible set).
+pub fn build_visible_cells_at(
+    map: &Zone,
+    tiles: &TileRegistry,
+    atlas: &Atlas,
+    targets: &[RenderTarget],
+    visible: &BTreeSet<Point>,
+    origin: (u32, u32),
+) -> Vec<Cell> {
+    let mut cells: Vec<Option<Cell>> = vec![None; map.width * map.height];
+    let mut set = |x: usize, y: usize, id: &str, under: Option<&Tile>| {
+        let t = tiles.get(id);
+        let TileVisual::Glyph { ch } = t.visual;
+        let bg = t.bg.or(under.and_then(|u| u.bg)).unwrap_or(Rgb::BLACK);
+        let (f, b) = (t.fg.to_f32(), bg.to_f32());
+        cells[y * map.width + x] = Some(Cell {
+            x: x as u32 + origin.0,
+            y: y as u32 + origin.1,
+            glyph: atlas.slot(ch),
+            fg: [f[0], f[1], f[2], 1.0],
+            bg: [b[0], b[1], b[2], 1.0],
+        });
+    };
+    let sees = |x: usize, y: usize| visible.contains(&Point::new(x as i32, y as i32));
+    for y in 0..map.height {
+        for x in 0..map.width {
+            if sees(x, y) {
+                set(x, y, map.tile_id(x, y), None);
+            }
+        }
+    }
+    for t in targets {
+        let (x, y) = (t.x as usize, t.y as usize);
+        if x >= map.width || y >= map.height || !sees(x, y) {
+            continue;
+        }
+        let under = tiles.get(map.tile_id(x, y)).clone();
+        set(x, y, &t.tile, Some(&under));
+    }
+    cells.into_iter().flatten().collect()
 }
 
 /// Deterministic headless action script. One 12-step cycle: `[right, right,

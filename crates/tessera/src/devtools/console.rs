@@ -21,7 +21,7 @@
 //! stats <entity-id|player>          — read-only derived values + contributing terms
 //! sethp <entity-id> <n>             — write the Health part
 //! setpart <entity-id> <Attributes|Level> <key>=<value> ... — write a stat part (recomputes Derived)
-//! tp <entity-id> <x> <y>            — teleport (writes Position)
+//! tp <entity-id|player> <x> <y>    — teleport (writes Position)
 //! save [name]                       — write a save (default name "quicksave")
 //! load <name>                       — replace live state from a save
 //! clear                             — clear the transcript
@@ -73,8 +73,11 @@ pub enum ConsoleCommand {
         part: String,
         fields: Vec<(String, i64)>,
     },
+    /// `tp <entity-id|player> <x> <y>`: teleport (writes Position).
+    /// `None` resolves to the sim's player entity, so a scripted demo can move
+    /// the player without naming its numeric id.
     Tp {
-        id: u64,
+        id: Option<u64>,
         x: i32,
         y: i32,
     },
@@ -194,9 +197,13 @@ pub fn parse(line: &str) -> Result<ConsoleCommand, String> {
         "setpart" => parse_setpart(&toks),
         "tp" => {
             if toks.len() != 3 {
-                return Err("usage: tp <entity-id> <x> <y>".into());
+                return Err("usage: tp <entity-id|player> <x> <y>".into());
             }
-            let id = parse_entity_id(toks[0])?;
+            let id = if toks[0] == "player" {
+                None
+            } else {
+                Some(parse_entity_id(toks[0])?)
+            };
             let x = parse_i32(toks[1], "x")?;
             let y = parse_i32(toks[2], "y")?;
             Ok(ConsoleCommand::Tp { id, x, y })
@@ -532,15 +539,19 @@ pub fn execute(sim: &mut Sim, ctx: &ConsoleContext<'_>, cmd: ConsoleCommand) -> 
         }
         ConsoleCommand::Tp { id, x, y } => {
             let tick = sim.ticks();
-            match sim.entity_from_id(id) {
+            let (entity, label) = match id {
+                Some(id) => (sim.entity_from_id(id), id.to_string()),
+                None => (Some(sim.player_entity()), "player".to_string()),
+            };
+            match entity {
                 Some(e) => match sim.set_entity_position(e, x, y) {
                     Ok(()) => {
-                        sim.log_push(format!("CMD tp {id} {x} {y} tick={tick}"));
-                        ConsoleOutcome::Ok(format!("entity {id} moved to ({x},{y})"))
+                        sim.log_push(format!("CMD tp {label} {x} {y} tick={tick}"));
+                        ConsoleOutcome::Ok(format!("entity {label} moved to ({x},{y})"))
                     }
-                    Err(e) => ConsoleOutcome::Err(format!("tp {id}: {e}")),
+                    Err(e) => ConsoleOutcome::Err(format!("tp {label}: {e}")),
                 },
-                None => ConsoleOutcome::Err(format!("no live entity {id}")),
+                None => ConsoleOutcome::Err(format!("no live entity {label}")),
             }
         }
         ConsoleCommand::Save { name } => {
@@ -757,7 +768,7 @@ fn help_text() -> String {
      stats <id|player>                 read-only derived values + contributing terms\n  \
      sethp <entity-id> <n>             write the Health part\n  \
      setpart <entity-id> <part> <k>=<v>... write Attributes/Level (recomputes Derived)\n  \
-     tp <entity-id> <x> <y>            teleport (writes Position)\n  \
+     tp <entity-id|player> <x> <y>     teleport (writes Position)\n  \
      inventory                         list the player's pack and gear load\n  \
      give <Item_id>                    add an item to the player's pack\n  \
      equip <Item_id> [slot]            equip an owned item (recomputes Derived)\n  \
@@ -1156,7 +1167,16 @@ mod tests {
         assert_eq!(
             parse("tp 3 10 20").unwrap(),
             ConsoleCommand::Tp {
-                id: 3,
+                id: Some(3),
+                x: 10,
+                y: 20
+            }
+        );
+        // `player` names the sim's player entity, like `stats player`.
+        assert_eq!(
+            parse("tp player 10 20").unwrap(),
+            ConsoleCommand::Tp {
+                id: None,
                 x: 10,
                 y: 20
             }

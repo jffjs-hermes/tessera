@@ -75,7 +75,7 @@ prints a usage error, never panics):
 | `kill <entity-id>` / `kill all <blueprint>` | despawn one / all matching |
 | `print <entity-id>` | dump an entity's parts |
 | `sethp <entity-id> <n>` | write the `Health` part |
-| `tp <entity-id> <x> <y>` | teleport (writes `Position`) |
+| `tp <entity-id\|player> <x> <y>` | teleport (writes `Position`) |
 | `save [name]` | write a save (default name `quicksave`) |
 | `load <name>` | replace live state from a save |
 | `clear` | clear the transcript |
