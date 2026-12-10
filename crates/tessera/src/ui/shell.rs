@@ -21,7 +21,19 @@ use super::snapshot::UiSnapshot;
 /// Compose one full screen frame: the world cells first, then the log column
 /// and the bottom panel over their own regions.
 pub fn compose(world: &[Cell], snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
-    compose_layers(world, snapshot, None, atlas)
+    compose_layers(world, snapshot, None, &[], atlas)
+}
+
+/// Compose the frame with the aim preview painted over the world viewport: the
+/// preview cells are overlay cells, so they never touch the log column or the
+/// bottom panel.
+pub fn compose_targeting(
+    world: &[Cell],
+    snapshot: &UiSnapshot,
+    preview: &[Cell],
+    atlas: &Atlas,
+) -> Vec<Cell> {
+    compose_layers(world, snapshot, None, preview, atlas)
 }
 
 /// Compose the frame with an open dialog panel drawn over it. The panel covers
@@ -33,13 +45,14 @@ pub fn compose_with_panel(
     panel_view: &DialogView,
     atlas: &Atlas,
 ) -> Vec<Cell> {
-    compose_layers(world, snapshot, Some(panel_view), atlas)
+    compose_layers(world, snapshot, Some(panel_view), &[], atlas)
 }
 
 fn compose_layers(
     world: &[Cell],
     snapshot: &UiSnapshot,
     panel_view: Option<&DialogView>,
+    overlay: &[Cell],
     atlas: &Atlas,
 ) -> Vec<Cell> {
     let mut frame: Vec<Option<Cell>> = vec![None; (SCREEN_W * SCREEN_H) as usize];
@@ -51,6 +64,11 @@ fn compose_layers(
     for c in world {
         // World cells belong to the viewport; anything outside it is not drawn
         // over the panels.
+        if WORLD_RECT.contains(c.x, c.y) {
+            put(*c);
+        }
+    }
+    for c in overlay {
         if WORLD_RECT.contains(c.x, c.y) {
             put(*c);
         }
@@ -144,15 +162,23 @@ fn hud_cells(snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
         ));
     }
 
-    // Ability slots: declared order, one column each.
+    // Ability slots: declared order, one column each. The columns share the
+    // panel's width, so a short bar (the usual case early on) can show the full
+    // ability names instead of clipping them to the seven-slot width.
+    let slots = snapshot.abilities.iter().take(SLOT_COUNT).count() as u32;
+    let slot_w = if slots == 0 {
+        SLOT_W
+    } else {
+        ((SCREEN_W - 2) / slots).min(SLOT_W * 2).max(SLOT_W)
+    };
     for slot in snapshot.abilities.iter().take(SLOT_COUNT) {
-        let x = 2 + slot.index as u32 * SLOT_W;
+        let x = 2 + slot.index as u32 * slot_w;
         let color = if slot.ready { TEXT } else { DIM };
         let label = format!("{} {}", slot.index + 1, slot.name);
         out.extend(panel::text_line(
             x,
             SLOT_ROW,
-            SLOT_W - 1,
+            slot_w - 1,
             &label,
             color,
             PANEL_BG,
@@ -162,7 +188,7 @@ fn hud_cells(snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
         out.extend(panel::text_line(
             x,
             SLOT_STATE_ROW,
-            SLOT_W - 1,
+            slot_w - 1,
             &state,
             DIM,
             PANEL_BG,
@@ -258,6 +284,7 @@ mod tests {
                 id: "Ability_ShieldBash".to_string(),
                 name: "Shield Bash".to_string(),
                 mode: "adjacent".to_string(),
+                target: tessera_core::kinds::AbilityTarget::Adjacent,
                 state: "3/3 ch".to_string(),
                 ready: true,
             }],
@@ -424,5 +451,42 @@ mod tests {
             a.slot('.'),
             "the overlay must not blank the world around it"
         );
+    }
+
+    #[test]
+    fn an_aim_preview_is_painted_over_the_world_but_never_over_the_panels() {
+        use crate::ui::targeting::{
+            CURSOR_CHAR, FOOTPRINT_CHAR, TARGET_CHAR, Targeting, preview_cells,
+        };
+        let a = atlas();
+        let enemy = hecs::Entity::from_bits((1u64 << 32) | 5).expect("entity bits");
+        let targeting = Targeting {
+            slot: 1,
+            mode: tessera_core::kinds::AbilityTarget::Area { radius: 1 },
+            cursor: tessera_core::events::Point::new(6, 4),
+            selected: 0,
+        };
+        let preview = tessera_core::targeting::TargetPreview {
+            origin: Some(tessera_core::events::Point::new(4, 4)),
+            cells: vec![
+                tessera_core::events::Point::new(5, 3),
+                tessera_core::events::Point::new(6, 3),
+                tessera_core::events::Point::new(7, 3),
+            ],
+            legal: vec![(enemy, tessera_core::events::Point::new(6, 3))],
+        };
+        let overlay = preview_cells(&targeting, &preview, &a);
+        let frame = compose_targeting(&world_cells(&a), &sample_snapshot(), &overlay, &a);
+        assert_eq!(frame.len(), (SCREEN_W * SCREEN_H) as usize);
+        // The footprint, the targeted entity and the cursor are all on screen.
+        assert_eq!(glyph_at(&frame, 5, 3), a.slot(FOOTPRINT_CHAR));
+        assert_eq!(glyph_at(&frame, 7, 3), a.slot(FOOTPRINT_CHAR));
+        assert_eq!(glyph_at(&frame, 6, 3), a.slot(TARGET_CHAR));
+        assert_eq!(glyph_at(&frame, 6, 4), a.slot(CURSOR_CHAR));
+        // Untouched world cells keep their terrain glyph...
+        assert_eq!(glyph_at(&frame, 0, 0), a.slot('.'));
+        // ...and the log column and HUD are still the panel's own cells.
+        assert_eq!(glyph_at(&frame, LOG_X, 0), a.slot('┌'));
+        assert_eq!(glyph_at(&frame, 0, PANEL_Y), a.slot('┌'));
     }
 }

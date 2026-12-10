@@ -25,7 +25,8 @@ use devtools::console::{self, ConsoleContext, ConsoleOutcome};
 use notify::{RecursiveMode, Watcher};
 use sim::{PlayerAction, Sim};
 use tessera_core::ecs::{EntityBroker, Part};
-use tessera_core::events::{Health, PART_HEALTH, PART_POSITION, Position};
+use tessera_core::events::{Health, PART_HEALTH, PART_POSITION, Point, Position};
+use tessera_core::kinds::AbilityTarget;
 use tessera_core::save::sweep_stale_tmp;
 use tessera_core::tiles::TileRegistry;
 use tessera_core::turns::ActorEnergy;
@@ -587,6 +588,9 @@ fn ui_key(physical: PhysicalKey, logical: &Key) -> Option<UiKey> {
             PlayerAction::Wait => UiKey::Wait,
             PlayerAction::Zap => UiKey::Zap,
             PlayerAction::Bash => UiKey::Bash,
+            // The bar's digits and the mouse-free cursor keys produce this
+            // action; no single key does, so a key can never map to it.
+            PlayerAction::UseAbility { .. } => return None,
         });
     }
     match physical {
@@ -626,15 +630,33 @@ impl App {
     }
 
     /// The state machine's context: the creation lists and the inventory rows,
-    /// built from the same read seams the panels draw from.
+    /// built from the same read seams the panels draw from, plus the ability
+    /// bar's slot modes and the native aim preview for an open cursor.
     fn step_ctx(&self) -> StepCtx {
         let gear = ui_dialog::gear_rows(&self.sim, &self.content.world);
+        let snapshot = ui::snapshot::build(&self.sim, &self.content.world);
+        let (x, y) = self.sim.position();
         StepCtx {
             classes: ui_dialog::class_ids(&self.content.world),
             races: ui_dialog::race_options(&self.content.world),
             equipped: gear.equipped.iter().map(|row| row.slot.clone()).collect(),
             pack: gear.pack.iter().map(|row| row.item.clone()).collect(),
             saves: self.saves.clone(),
+            actor: Some(self.sim.player_entity()),
+            origin: Some(tessera_core::events::Point::new(x, y)),
+            modes: snapshot.abilities.iter().map(|slot| slot.target).collect(),
+            preview: self.aim_preview(),
+        }
+    }
+
+    /// The native preview of the open aim cursor, or an empty one while no
+    /// cursor is open. Purely a read: it dispatches nothing.
+    fn aim_preview(&self) -> tessera_core::targeting::TargetPreview {
+        match &self.ui {
+            UiState::Targeting(targeting) => self
+                .sim
+                .target_preview(targeting.mode, Some(targeting.cursor)),
+            _ => tessera_core::targeting::TargetPreview::default(),
         }
     }
 
@@ -677,6 +699,16 @@ impl App {
             (0, 0),
         );
         let snapshot = ui::snapshot::build(&self.sim, &self.content.world);
+        // An open aim cursor paints its footprint, its targeted entity and the
+        // cursor itself over the world viewport; the native queries supply
+        // every one of those cells.
+        if let UiState::Targeting(targeting) = &self.ui {
+            let preview = self
+                .sim
+                .target_preview(targeting.mode, Some(targeting.cursor));
+            let overlay = ui::targeting::preview_cells(targeting, &preview, &self.content.atlas);
+            return ui::shell::compose_targeting(&world, &snapshot, &overlay, &self.content.atlas);
+        }
         match ui::dialog::view(&self.ui, &self.dialog_data()) {
             Some(view) => {
                 ui::shell::compose_with_panel(&world, &snapshot, &view, &self.content.atlas)
@@ -1066,8 +1098,42 @@ fn main() -> anyhow::Result<()> {
                 ui_state::PanelKind::SaveList,
                 ui_state::Back::Play,
             )),
+            // An open aim cursor: the first granted slot of the wanted mode,
+            // with the cursor walked a few cells right so the preview is not
+            // hidden under the player.
+            Some(name @ ("targeting" | "adjacent" | "line" | "area")) => {
+                let snapshot = ui::snapshot::build(&sim, &content.world);
+                let pick = match name {
+                    "line" => snapshot
+                        .abilities
+                        .iter()
+                        .position(|slot| matches!(slot.target, AbilityTarget::Line { .. })),
+                    "area" => snapshot
+                        .abilities
+                        .iter()
+                        .position(|slot| matches!(slot.target, AbilityTarget::Area { .. })),
+                    _ => snapshot
+                        .abilities
+                        .iter()
+                        .position(|slot| slot.target == AbilityTarget::Adjacent),
+                };
+                match pick.map(|slot| (slot, snapshot.abilities[slot].target)) {
+                    Some((slot, mode)) => {
+                        let (x, y) = sim.position();
+                        let cursor = match mode {
+                            AbilityTarget::Adjacent => Point::new(x, y),
+                            _ => Point::new(x + 3, y),
+                        };
+                        let targeting = ui::targeting::Targeting::new(slot, mode, cursor);
+                        UiState::Targeting(targeting)
+                    }
+                    None => anyhow::bail!(
+                        "--ui-panel {name:?}: the player has no granted ability of that mode"
+                    ),
+                }
+            }
             Some(other) => anyhow::bail!(
-                "--ui-panel {other:?}: expected title|pause|inventory|sheet|creation|saves"
+                "--ui-panel {other:?}: expected title|pause|inventory|sheet|creation|saves|targeting|adjacent|line|area"
             ),
         };
         let targets = sim.renderables();
@@ -1079,9 +1145,25 @@ fn main() -> anyhow::Result<()> {
             .map(|entry| entry.name)
             .collect();
         let dialog_data = ui_dialog::data(&sim, &content.world, saves, None);
-        let frame = match ui::dialog::view(&ui_state, &dialog_data) {
-            Some(view) => ui::shell::compose_with_panel(&world, &snap, &view, &content.atlas),
-            None => ui::shell::compose(&world, &snap, &content.atlas),
+        let aiming = match &ui_state {
+            UiState::Targeting(targeting) => {
+                let preview = sim.target_preview(targeting.mode, Some(targeting.cursor));
+                Some(ui::targeting::preview_cells(
+                    targeting,
+                    &preview,
+                    &content.atlas,
+                ))
+            }
+            _ => None,
+        };
+        let frame = match (&aiming, ui::dialog::view(&ui_state, &dialog_data)) {
+            (Some(overlay), _) => {
+                ui::shell::compose_targeting(&world, &snap, overlay, &content.atlas)
+            }
+            (None, Some(view)) => {
+                ui::shell::compose_with_panel(&world, &snap, &view, &content.atlas)
+            }
+            (None, None) => ui::shell::compose(&world, &snap, &content.atlas),
         };
         let mut rows =
             vec![vec![' '; ui::layout::SCREEN_W as usize]; ui::layout::SCREEN_H as usize];
