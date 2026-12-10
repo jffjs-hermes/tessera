@@ -171,9 +171,9 @@ fn hud_cells(snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
         .map(|w| w.clamp(SLOT_W, SLOT_W * 2))
         .unwrap_or(SLOT_W);
     for slot in snapshot.abilities.iter().take(SLOT_COUNT) {
-        let x = 2 + slot.index as u32 * slot_w;
+        let x = 2 + slot.slot as u32 * slot_w;
         let color = if slot.ready { TEXT } else { DIM };
-        let label = format!("{} {}", slot.index + 1, slot.name);
+        let label = format!("{} {}", slot.slot + 1, slot.name);
         out.extend(panel::text_line(
             x,
             SLOT_ROW,
@@ -419,6 +419,7 @@ mod tests {
                 remaining: 12,
             }],
             abilities: vec![AbilitySlot {
+                slot: 0,
                 index: 0,
                 id: "Ability_ShieldBash".to_string(),
                 name: "Shield Bash".to_string(),

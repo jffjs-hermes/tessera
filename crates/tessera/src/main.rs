@@ -651,7 +651,7 @@ impl App {
             saves: self.saves.clone(),
             actor: Some(self.sim.player_entity()),
             origin: Some(tessera_core::events::Point::new(x, y)),
-            modes: snapshot.abilities.iter().map(|slot| slot.target).collect(),
+            bar: snapshot.bar(),
             preview: self.aim_preview(),
         }
     }
