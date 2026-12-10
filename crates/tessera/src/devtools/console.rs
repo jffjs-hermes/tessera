@@ -99,6 +99,33 @@ pub enum ConsoleCommand {
     Unequip {
         slot: String,
     },
+    /// `create <class> [race] [attribute]`: compose a created character and
+    /// replace the player with it (race defaults to Human).
+    Create {
+        class: String,
+        race: Option<String>,
+        attribute: Option<String>,
+    },
+    /// `train <skill> <teacher>`: buy the next rank from a teacher.
+    Train {
+        skill: String,
+        teacher: String,
+    },
+    /// `read <tome-item>`: apply a tome from the pack (it is consumed).
+    Read {
+        item: String,
+    },
+    /// `xp <entity-id> <n>`: award experience through the native commit.
+    Xp {
+        id: u64,
+        amount: i64,
+    },
+    /// `spend <attribute>`: spend one attribute point step.
+    Spend {
+        attribute: String,
+    },
+    /// `progression`: the read-only budget table.
+    Progression,
     Clear,
 }
 
@@ -212,14 +239,60 @@ pub fn parse(line: &str) -> Result<ConsoleCommand, String> {
         },
         "unequip" => match toks.as_slice() {
             [slot] => Ok(ConsoleCommand::Unequip {
-                slot: slot.to_string(),
+                slot: (*slot).to_string(),
             }),
             _ => Err("usage: unequip <slot>".into()),
         },
+        "create" => match toks.as_slice() {
+            [class] => Ok(ConsoleCommand::Create {
+                class: (*class).to_string(),
+                race: None,
+                attribute: None,
+            }),
+            [class, race] => Ok(ConsoleCommand::Create {
+                class: (*class).to_string(),
+                race: Some((*race).to_string()),
+                attribute: None,
+            }),
+            [class, race, attribute] => Ok(ConsoleCommand::Create {
+                class: (*class).to_string(),
+                race: Some((*race).to_string()),
+                attribute: Some((*attribute).to_string()),
+            }),
+            _ => Err("usage: create <class> [race] [attribute]".into()),
+        },
+        "train" => match toks.as_slice() {
+            [skill, teacher] => Ok(ConsoleCommand::Train {
+                skill: (*skill).to_string(),
+                teacher: (*teacher).to_string(),
+            }),
+            _ => Err("usage: train <skill> <teacher>".into()),
+        },
+        "read" => match toks.as_slice() {
+            [item] => Ok(ConsoleCommand::Read {
+                item: (*item).to_string(),
+            }),
+            _ => Err("usage: read <tome-item>".into()),
+        },
+        "xp" => match toks.as_slice() {
+            [id, n] => Ok(ConsoleCommand::Xp {
+                id: parse_entity_id(id)?,
+                amount: parse_i64(n, "experience amount")?,
+            }),
+            _ => Err("usage: xp <entity-id> <amount>".into()),
+        },
+        "spend" => match toks.as_slice() {
+            [attribute] => Ok(ConsoleCommand::Spend {
+                attribute: (*attribute).to_string(),
+            }),
+            _ => Err("usage: spend <attribute>".into()),
+        },
+        "progression" => take_no_args(cmd, &toks).map(|_| ConsoleCommand::Progression),
         other => Err(format!(
             "unknown command '{other}' — try 'help' \
              (commands: help list entities spawn kill print stats sethp setpart tp \
-             inventory give equip unequip save load clear)"
+             inventory give equip unequip create train read xp spend progression \
+             save load clear)"
         )),
     }
 }
@@ -296,6 +369,23 @@ fn parse_entity_id(tok: &str) -> Result<u64, String> {
 fn parse_i32(tok: &str, what: &str) -> Result<i32, String> {
     tok.parse::<i32>()
         .map_err(|_| format!("'{what}' must be an integer, got '{tok}'"))
+}
+
+fn parse_i64(tok: &str, what: &str) -> Result<i64, String> {
+    tok.parse::<i64>()
+        .map_err(|_| format!("'{what}' must be an integer, got '{tok}'"))
+}
+
+/// The roman numeral for one skill rank in the transcript lines.
+fn rank_name(rank: i64) -> &'static str {
+    match rank {
+        1 => "I",
+        2 => "II",
+        3 => "III",
+        4 => "IV",
+        5 => "V",
+        _ => "?",
+    }
 }
 
 /// The file path a named save maps to inside the save dir (`<name>.tess`).
@@ -520,6 +610,133 @@ pub fn execute(sim: &mut Sim, ctx: &ConsoleContext<'_>, cmd: ConsoleCommand) -> 
                 Err(e) => ConsoleOutcome::Err(format!("unequip {slot}: {e}")),
             }
         }
+        ConsoleCommand::Create {
+            class,
+            race,
+            attribute,
+        } => {
+            let tick = sim.ticks();
+            let race = race.unwrap_or_else(|| "Race_Human".to_string());
+            match sim.create_character(ctx.world, &class, &race, attribute.as_deref()) {
+                Ok(report) => {
+                    sim.log_push(format!(
+                        "CMD create {class} {race} {} tick={tick}",
+                        attribute.unwrap_or_default()
+                    ));
+                    let attrs = report
+                        .attributes
+                        .iter()
+                        .map(|(name, value)| format!("{name} {value}"))
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    let kit = report
+                        .skills
+                        .iter()
+                        .map(|(skill, rank)| format!("{skill} {}", rank_name(*rank)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    ConsoleOutcome::Ok(format!(
+                        "created #{} {} {}  level {}  HP {}/{}  {}\n  \
+                         starting kit: {}\n  abilities: {}",
+                        crate::scripting::entity_to_id(report.entity),
+                        report.blueprint,
+                        report.race,
+                        report.level,
+                        report.hp,
+                        report.max_hp,
+                        attrs,
+                        kit,
+                        report.abilities.join(", ")
+                            + &format!("  ({} skill points)", report.skill_points),
+                    ))
+                }
+                Err(e) => ConsoleOutcome::Err(e),
+            }
+        }
+        ConsoleCommand::Train { skill, teacher } => {
+            let tick = sim.ticks();
+            match sim.train_rank(ctx.world, &teacher, &skill) {
+                Ok(out) => {
+                    sim.log_push(format!("CMD train {skill} {teacher} tick={tick}"));
+                    let granted = if out.granted.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  granted: {}", out.granted.join(", "))
+                    };
+                    ConsoleOutcome::Ok(format!(
+                        "trained {skill} to rank {} for {} point(s) — {} left{graon}",
+                        rank_name(out.rank),
+                        out.cost,
+                        out.remaining,
+                        graon = granted
+                    ))
+                }
+                Err(e) => ConsoleOutcome::Err(e),
+            }
+        }
+        ConsoleCommand::Read { item } => {
+            let tick = sim.ticks();
+            match sim.read_tome(ctx.world, &item) {
+                Ok(out) => {
+                    sim.log_push(format!("CMD read {item} tick={tick}"));
+                    let taught = match out.taught {
+                        Some((skill, rank)) => {
+                            format!("  taught {skill} rank {}", rank_name(rank))
+                        }
+                        None => String::new(),
+                    };
+                    ConsoleOutcome::Ok(format!(
+                        "read {}: +{} skill point(s) — {} left, consumed{taught}",
+                        out.item, out.points, out.remaining
+                    ))
+                }
+                Err(e) => ConsoleOutcome::Err(e),
+            }
+        }
+        ConsoleCommand::Xp { id, amount } => {
+            let tick = sim.ticks();
+            let Some(entity) = sim.entity_from_id(id) else {
+                return ConsoleOutcome::Err(format!("no live entity {id}"));
+            };
+            let before = sim
+                .progression_summary(ctx.world, entity)
+                .unwrap_or_else(|| "(no progression)".to_string());
+            match sim.award_xp(entity, amount, tessera_core::events::XpSource::Console) {
+                Ok(_) => {
+                    sim.log_push(format!("CMD xp {id} {amount} tick={tick}"));
+                    let after = sim
+                        .progression_summary(ctx.world, entity)
+                        .unwrap_or_else(|| "(no progression)".to_string());
+                    ConsoleOutcome::Ok(format!(
+                        "xp {id} +{amount}\n  before: {before}\n  after:  {after}"
+                    ))
+                }
+                Err(e) => ConsoleOutcome::Err(format!("xp {id}: {e}")),
+            }
+        }
+        ConsoleCommand::Spend { attribute } => {
+            let tick = sim.ticks();
+            let Some(name) = tessera_core::stats::AttributeName::from_str(&attribute) else {
+                return ConsoleOutcome::Err(format!(
+                    "spend: unknown attribute '{attribute}' \
+                     (might, agility, toughness, will, intellect)"
+                ));
+            };
+            match sim.spend_attribute(name) {
+                Ok((value, left)) => {
+                    sim.log_push(format!("CMD spend {attribute} tick={tick}"));
+                    ConsoleOutcome::Ok(format!(
+                        "spent one step on {attribute}: {} is now {value} — {left} attribute point(s) left",
+                        name.as_str()
+                    ))
+                }
+                Err(e) => ConsoleOutcome::Err(e),
+            }
+        }
+        ConsoleCommand::Progression => match sim.progression_text(ctx.world) {
+            Ok(text) => ok_quiet(sim, "progression", text),
+            Err(e) => ConsoleOutcome::Err(e),
+        },
         ConsoleCommand::Clear => ConsoleOutcome::Ok("cleared".to_string()),
     }
 }
@@ -545,6 +762,12 @@ fn help_text() -> String {
      give <Item_id>                    add an item to the player's pack\n  \
      equip <Item_id> [slot]            equip an owned item (recomputes Derived)\n  \
      unequip <slot>                    return an equipped item to the pack\n  \
+     create <class> [race] [attr]      compose a created character (Human picks an attribute)\n  \
+     train <skill> <teacher>           buy the next rank from a teacher\n  \
+     read <tome-item>                  apply a tome from the pack (consumed)\n  \
+     xp <entity-id> <n>                award experience (crossings grant points)\n  \
+     spend <attribute>                 spend one attribute point step\n  \
+     progression                       the point-budget table and per-skill prices\n  \
      save [name]                       write a save (default name \"quicksave\")\n  \
      load <name>                       replace live state from a save\n  \
      clear                             clear the transcript"
@@ -630,6 +853,7 @@ fn stats_text(sim: &Sim, world: &World, e: Entity) -> String {
         Attributes, Bonuses, Level, PART_ATTRIBUTES, PART_BONUSES, PART_LEVEL,
     };
     let gear = sim.gear_line(world, e);
+    let progression = sim.progression_summary(world, e);
     let b = sim.broker().read().unwrap_or_else(|p| p.into_inner());
     let id = entity_to_id(e);
     let bp = blueprint_of(world, &b, e);
@@ -661,6 +885,9 @@ fn stats_text(sim: &Sim, world: &World, e: Entity) -> String {
             "  attributes: might={} agility={} toughness={} will={} intellect={}  level={level}",
             a.might, a.agility, a.toughness, a.will, a.intellect
         ));
+    }
+    if let Some(progression) = &progression {
+        lines.push(format!("  progression: {progression}"));
     }
     if let Some(bns) = b.typed_part::<Bonuses>(e, &PartTypeId::new(PART_BONUSES)) {
         lines.push(format!(

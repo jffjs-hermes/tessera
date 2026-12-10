@@ -144,6 +144,15 @@ fn summary_line(id: u64, blueprint: &str, b: &EntityBroker, e: Entity, world: &W
             v("speed")
         ));
     }
+    // The progression segment: level/experience and the point balances, read
+    // from the live parts (read-only, same view the console `stats` prints).
+    let tuning = world
+        .tuning_values(tessera_core::progression::TABLE_PROGRESSION)
+        .and_then(|values| tessera_core::progression::ProgressionTuning::from_values(&values).ok())
+        .unwrap_or_default();
+    if let Some(segment) = crate::sim::progression_summary_from(b, world, e, &tuning) {
+        s.push_str(&format!("  {segment}"));
+    }
     // The gear segment (Q5): what is wielded/worn plus the armor load the
     // rules script uses for the speed penalty. Read-only, live part data.
     if let Some(eq) = b.typed_part::<tessera_core::items::Equipment>(

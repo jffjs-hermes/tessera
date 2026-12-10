@@ -7,3 +7,11 @@
 [Item_ShortBlade]
 parts.Item = { name = "Short blade", slot = "main_hand", weight = 2, tier = "common", price = 20 }
 parts.ItemWeapon = { lo = 2, hi = 5, stat = "agility", hands = 1, reach = 1, cost = 100, accuracy_bonus = 0 }
+
+# A readable tome: the flow's point-grant example (the design's tomes give one
+# to two points each). The teaching fields are present so the schema exercises
+# both halves; an empty `teaches` is a pure point tome, and reading consumes
+# the item.
+[Item_Tome_Basics]
+parts.Item = { name = "Tome of Basics", slot = "misc", weight = 1, tier = "common", price = 25 }
+parts.Tome = { teaches = "", rank = 0, points = 2 }

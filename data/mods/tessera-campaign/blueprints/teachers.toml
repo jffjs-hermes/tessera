@@ -1,0 +1,18 @@
+# Campaign teachers: the slice's master-tier trainer.
+#
+# The tier is the pacing control: the tier-to-max-rank table lives in the
+# Tuning_Progression table, so a teacher's reach is tuning data, not a per-NPC
+# number. The slice has no town, so its one rare master trainer covers the
+# whole Knight syllabus and rank II and III both sit inside the master cap.
+#
+# The tile id is unique across the whole blueprint library: the devtools
+# identity resolver fingerprints an entity by its live render tile, so a second
+# blueprint claiming a painted tile would mislabel both.
+
+[Teacher]
+parts.Teacher = { name = "Teacher", tier = "village", skills = [] }
+
+[Teacher_MasterBlade]
+inherits = "Teacher"
+parts.Render = { tile = "npc.teacher" }
+parts.Teacher = { name = "Blade Master", tier = "master", skills = ["Skill_Blade", "Skill_ShieldCraft", "Skill_Bulwark", "Skill_Chivalry"] }
