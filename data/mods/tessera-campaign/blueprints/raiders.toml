@@ -12,6 +12,10 @@ inherits = "Humanoid"
 # Same glyph and colour as the goblin, so the batch runs look unchanged.
 parts.Render = { tile = "creature.goblin.raider" }
 parts.RaiderBrain = { detect = 40 }
+# Perception reach in cells: the raider only notices a target it can both see
+# (no wall between them) and reach within `detect`. Kept equal to `detect` so
+# the behavioural change is occlusion alone, not a stealthier raider.
+parts.Sight = { radius = 40 }
 parts.Health = { hp = 34 }
 parts.Attributes = { might = 9, agility = 13, toughness = 9, will = 6, intellect = 7 }
 parts.Level = { level = 2 }

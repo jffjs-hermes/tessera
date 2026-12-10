@@ -20,6 +20,7 @@
 //! format. Deterministic for a fixed script and map (the sim consumes no
 //! randomness — no AI, no f32, integer-only energy).
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, RwLock};
 
 use hecs::Entity;
@@ -1587,6 +1588,61 @@ impl Sim {
         targets.into_iter().map(|(_, t)| t).collect()
     }
 
+    /// The sight radius this entity's derived visibility is computed with.
+    ///
+    /// The radius is authored content — the entity's `Sight` part `radius`
+    /// field, clamped to the reach cap — so widening or narrowing perception
+    /// is a blueprint/tuning change, never a native one. An entity carrying no
+    /// `Sight` part falls back to the fixed default, so every positioned
+    /// entity has a well-defined reach.
+    pub fn sight_radius(&self, entity: Entity) -> u32 {
+        let broker = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+        sight_radius_in(&broker, entity)
+    }
+
+    /// The entity's derived visible tile set: the native shadowcast applied to
+    /// the live zone at the entity's cell and sight radius.
+    ///
+    /// A pure reader, exactly like [`Sim::renderables`]: it never dispatches
+    /// events, mutates state, consumes randomness or calls a script. The set is
+    /// sorted (`Point` order, `x` then `y`), so a consumer that walks it draws
+    /// in a stable order. `None` when the entity has no live position — an
+    /// absent entity sees nothing rather than defaulting to the map origin.
+    ///
+    /// Visibility is derived on demand and never persisted: there is no
+    /// visible-set component, no dirty flag and no save field.
+    pub fn visible_cells(&self, entity: Entity) -> Option<BTreeSet<Point>> {
+        let origin = {
+            let broker = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            cell_in(&broker, entity)?
+        };
+        let radius = self.sight_radius(entity);
+        Some(tessera_core::fov::visible_cells(
+            &self.ctx.map,
+            origin,
+            radius,
+        ))
+    }
+
+    /// Whether the entity can see one specific cell right now: the per-cell
+    /// form of [`Sim::visible_cells`], early-exiting without building the set.
+    ///
+    /// This is the query detection policy consumes — one native call per
+    /// actor per decision, no set allocation and no script round trip. False
+    /// when the viewer has no position, when the cell is out of the zone, or
+    /// when terrain occludes it.
+    pub fn is_visible(&self, from: Entity, x: i32, y: i32) -> bool {
+        let origin = {
+            let broker = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            match cell_in(&broker, from) {
+                Some(p) => p,
+                None => return false,
+            }
+        };
+        let radius = self.sight_radius(from);
+        tessera_core::fov::is_visible(&self.ctx.map, origin, radius, Point::new(x, y))
+    }
+
     /// The player's turn clock (increments once per submitted player action).
     pub fn player_turns_public(&self) -> u64 {
         self.player_turns
@@ -2631,6 +2687,35 @@ fn roman(rank: i64) -> &'static str {
         4 => "IV",
         5 => "V",
         _ => "?",
+    }
+}
+
+/// The script-part name carrying a viewer's authored sight radius.
+pub const PART_SIGHT: &str = "Sight";
+
+/// One entity's grid cell from an already-locked broker guard, if it has a
+/// live `Position` part.
+///
+/// Shared by the native readers and the script world view so both resolve an
+/// entity's origin exactly the same way.
+pub fn cell_in(broker: &EntityBroker, entity: Entity) -> Option<Point> {
+    let pos = broker.typed_part::<Position>(entity, &PART_POSITION.into())?;
+    Some(Point::new(pos.x, pos.y))
+}
+
+/// One entity's sight radius from an already-locked broker guard.
+///
+/// Reads the authored `Sight.radius` field and clamps it to the native reach
+/// cap; a missing part, a missing field or a non-integer value falls back to
+/// the fixed default, so the query is always well-defined and fail-closed.
+pub fn sight_radius_in(broker: &EntityBroker, entity: Entity) -> u32 {
+    use tessera_core::script_part::{PartValue, ScriptPart};
+    let Some(part) = broker.typed_part::<ScriptPart>(entity, &PART_SIGHT.into()) else {
+        return tessera_core::fov::DEFAULT_SIGHT_RADIUS;
+    };
+    match part.get("radius") {
+        Some(PartValue::Int(r)) if *r >= 0 => tessera_core::fov::clamp_sight_radius(*r as u32),
+        _ => tessera_core::fov::DEFAULT_SIGHT_RADIUS,
     }
 }
 

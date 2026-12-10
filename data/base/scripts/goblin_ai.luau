@@ -1,16 +1,22 @@
 -- tessera-api: 1
 -- Goblin AI + death/respawn policy (goblin only).
 --
--- Stateless per turn (the ActorTurnStart hook): straight-line distance-10
--- chase, adjacent attack, and seeded wander via engine.wander. The script owns
--- the goblin's Death response: a dead goblin respawns after 5 player turns at a
--- random walkable-empty tile. The respawn clock lives in a `RespawnSystem`
--- script part on the world-state singleton (`engine.world_state()`), which the
--- binary creates at load. The player's death/respawn is NOT handled here — it
--- lives in the Player-owned `scripts/player_respawn.luau`.
+-- Stateless per turn (the ActorTurnStart hook): sight-based chase, adjacent
+-- attack, and seeded wander via engine.wander. Detection is sight AND range:
+-- the native line-of-sight scan (`engine.can_see`) must have an unobstructed
+-- view of the player, and the player must be within the brain's `detect`
+-- radius. A wall between the two cancels the chase even at point-blank
+-- straight-line distance. The script owns the goblin's Death response: a dead
+-- goblin respawns after 5 player turns at a random walkable-empty tile. The
+-- respawn clock lives in a `RespawnSystem` script part on the world-state
+-- singleton (`engine.world_state()`), which the binary creates at load. The
+-- player's death/respawn is NOT handled here — it lives in the Player-owned
+-- `scripts/player_respawn.luau`.
 --
 -- `parts.GoblinBrain = { detect = 10 }` (on the Goblin blueprint) carries the
--- tuning: detection is straight-line squared distance <= detect^2 (100).
+-- range tuning; `parts.Sight = { radius = 10 }` carries the perception reach
+-- the native scan uses. Both are blueprint data, so neither the range nor the
+-- reach needs a native change.
 
 engine.define_part("GoblinBrain", {
   fields = {
@@ -25,8 +31,8 @@ engine.define_part("RespawnSystem", {
   },
 })
 
-local DETECT2 = 100 -- straight-line distance <= 10 (squared)
 local ADJACENT2 = 2 -- Chebyshev distance 1 (8-neighborhood, squared)
+local DEFAULT_DETECT = 10 -- range when the brain part carries no `detect`
 local RESPAWN_DELAY = 5 -- player turns
 local GOBLIN_BP = "Goblin"
 
@@ -68,15 +74,18 @@ engine.on("ActorTurnStart", engine.NORMAL, function(ev)
     return true
   end
 
-  -- Only a goblin (carrying the GoblinBrain part) acts on its own turn.
-  if not engine.get_part(me, "GoblinBrain") then return true end
+  local brain = engine.get_part(me, "GoblinBrain")
+  if not brain then return true end
   if not engine.is_alive(me) then return true end
 
   local foe = engine.player()
   if not foe or not engine.is_alive(foe) then return true end
 
+  -- Detection is sight AND range: the native scan must see the player (no wall
+  -- or corner between them) and the player must be inside the brain's range.
+  local detect = brain.detect or DEFAULT_DETECT
   local d2 = engine.distance(me, foe)
-  if d2 and d2 <= DETECT2 then
+  if d2 and d2 <= detect * detect and engine.can_see(me, foe) then
     if d2 <= ADJACENT2 then
       engine.attack(me, foe)
     else

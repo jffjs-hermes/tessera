@@ -965,6 +965,55 @@ impl WorldRead for SimWorldAccess {
         ))
     }
 
+    /// The viewer's authored sight radius: the `Sight` part is blueprint data,
+    /// and the host clamps it, so widening or narrowing perception never needs
+    /// a native change.
+    fn sight_radius(&self, entity: u64) -> u32 {
+        let Some(e) = self.resolve(entity) else {
+            return tessera_core::fov::DEFAULT_SIGHT_RADIUS;
+        };
+        let broker = self.broker.read().unwrap_or_else(|p| p.into_inner());
+        crate::sim::sight_radius_in(&broker, e)
+    }
+
+    /// One native line-of-sight query per decision: the same shadowcast the
+    /// renderer's visible set is built from, evaluated against one cell.
+    fn visible(&self, from: u64, x: i32, y: i32) -> bool {
+        let Some((fx, fy)) = self.cell_of(from) else {
+            return false;
+        };
+        let radius = self.sight_radius(from);
+        let zone = self.shared.read_zone();
+        tessera_core::fov::is_visible(
+            &zone,
+            tessera_core::events::Point::new(fx, fy),
+            radius,
+            tessera_core::events::Point::new(x, y),
+        )
+    }
+
+    /// The per-target form: resolve the target's cell natively so a policy
+    /// needs no coordinate plumbing, and fail closed when it has none.
+    fn can_see(&self, from: u64, target: u64) -> bool {
+        let Some((tx, ty)) = self.cell_of(target) else {
+            return false;
+        };
+        self.visible(from, tx, ty)
+    }
+
+    /// The full derived visible set in the primitive's sorted `Point` order.
+    fn visible_cells(&self, from: u64) -> Option<Vec<(i32, i32)>> {
+        let (x, y) = self.cell_of(from)?;
+        let radius = self.sight_radius(from);
+        let zone = self.shared.read_zone();
+        Some(
+            tessera_core::fov::visible_cells(&zone, tessera_core::events::Point::new(x, y), radius)
+                .into_iter()
+                .map(|p| (p.x, p.y))
+                .collect(),
+        )
+    }
+
     fn path(&self, from: u64, to: u64) -> Option<Vec<(i32, i32)>> {
         let (fx, fy) = self.cell_of(from)?;
         let (tx, ty) = self.cell_of(to)?;
