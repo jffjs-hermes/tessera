@@ -22,7 +22,7 @@ use hecs::Entity;
 use tessera::mods::{Overlay, apply_mod_patches, discover_sources};
 use tessera::scripting::ScriptBridge;
 use tessera::sim::{PlayerAction, Sim, build_cells_at};
-use tessera::ui::layout::{SLOT_DETAIL_ROW, SLOT_ROW, SLOT_STATE_ROW, WORLD_RECT};
+use tessera::ui::layout::{SLOT_DETAIL_ROW, SLOT_ROW, SLOT_STATE_ROW, WORLD_RECT, dense};
 use tessera::ui::shell;
 use tessera::ui::snapshot::{self, BarEntry};
 use tessera::ui::state::{self, StepCtx, UiEffect, UiKey, UiState};
@@ -560,8 +560,9 @@ fn only_active_declarations_take_a_contiguous_bar_slot() {
     let frame = shell::compose(&world, &snapshot, &h.atlas);
     let drawn: Vec<char> = {
         let mut row: Vec<(u32, char)> = frame
+            .ui
             .iter()
-            .filter(|c| c.y == SLOT_ROW && c.x >= 2)
+            .filter(|c| c.y == dense(SLOT_ROW) && c.x >= dense(2))
             .filter_map(|c| h.atlas.char_of(c.glyph).map(|ch| (c.x, ch)))
             .filter(|(_, ch)| ch.is_ascii_digit())
             .collect();
@@ -643,10 +644,11 @@ fn an_owner_with_no_active_abilities_renders_safely_and_no_digit_selects() {
     let targets = h.sim.renderables();
     let world = build_cells_at(h.sim.map(), &h.tiles, &h.atlas, &targets, (0, 0));
     let frame = shell::compose(&world, &snapshot, &h.atlas);
-    assert!(!frame.is_empty());
+    assert!(!frame.ui.is_empty());
     let digits = frame
+        .ui
         .iter()
-        .filter(|c| c.y == SLOT_ROW && c.x >= 2)
+        .filter(|c| c.y == dense(SLOT_ROW) && c.x >= dense(2))
         .filter_map(|c| h.atlas.char_of(c.glyph))
         .filter(|ch| ch.is_ascii_digit())
         .count();
@@ -672,10 +674,11 @@ fn the_aim_preview_reaches_the_drawn_frame() {
     let frame = shell::compose_targeting(&world, &h.snapshot(), &overlay, &h.atlas);
     let glyph = |x: u32, y: u32| {
         frame
+            .world
             .iter()
             .find(|c| (c.x, c.y) == (x, y))
             .map(|c| c.glyph)
-            .expect("cell on screen")
+            .expect("cell in the tile viewport")
     };
     // The cursor sits where the aim cell was walked to, the footprint covers the
     // cells around it, and the goblin's own cell is marked as the target.
@@ -693,12 +696,14 @@ fn the_aim_preview_reaches_the_drawn_frame() {
     }
 }
 
-/// Read one screen row back as text, resolved through the atlas, so a drawn
-/// sentence can be asserted instead of only the snapshot that fed it.
-fn row_text(h: &Harness, frame: &[tessera_render::Cell], y: u32) -> String {
+/// Read one accepted UI row back as text, resolved through the atlas, so a
+/// drawn sentence can be asserted instead of only the snapshot that fed it.
+/// The row is drawn at `dense(y)`; the whole UI row is read.
+fn row_text(h: &Harness, frame: &shell::Frame, y: u32) -> String {
     frame
+        .ui
         .iter()
-        .filter(|c| c.y == y)
+        .filter(|c| c.y == dense(y))
         .filter_map(|c| h.atlas.char_of(c.glyph))
         .collect()
 }

@@ -49,9 +49,10 @@ pub fn fill(rect: Rect, bg: [f32; 4], atlas: &Atlas) -> Vec<Cell> {
     out
 }
 
-/// One line of text starting at `(x, y)`, clipped to `max_chars` characters and
-/// to the screen's right edge. Newlines and other control characters are
-/// replaced by spaces so a log line can never leak a non-printable glyph.
+/// One line of text starting at `(x, y)` in UI-profile cells, clipped to
+/// `max_chars` characters and to the UI grid's right edge. Newlines and other
+/// control characters are replaced by spaces so a log line can never leak a
+/// non-printable glyph.
 pub fn text_line(
     x: u32,
     y: u32,
@@ -61,7 +62,7 @@ pub fn text_line(
     bg: [f32; 4],
     atlas: &Atlas,
 ) -> Vec<Cell> {
-    let limit = max_chars.min(super::layout::SCREEN_W.saturating_sub(x));
+    let limit = max_chars.min(super::layout::UI_W.saturating_sub(x));
     let mut out = Vec::new();
     for (i, ch) in text.chars().take(limit as usize).enumerate() {
         let ch = if ch.is_control() { ' ' } else { ch };
@@ -162,15 +163,15 @@ mod tests {
     }
 
     #[test]
-    fn text_line_clips_at_the_requested_width_and_the_screen_edge() {
+    fn text_line_clips_at_the_requested_width_and_the_ui_grid_edge() {
         let a = atlas();
         let cells = text_line(0, 0, 5, "abcdefg", TEXT, PANEL_BG, &a);
         assert_eq!(cells.len(), 5);
         assert_eq!(cells[0].glyph, a.slot('a'));
         assert_eq!(cells[4].glyph, a.slot('e'));
-        // Near the right edge the screen bound wins over max_chars.
+        // Near the right edge the UI grid bound wins over max_chars.
         let edge = text_line(
-            crate::ui::layout::SCREEN_W - 2,
+            crate::ui::layout::UI_W - 2,
             0,
             10,
             "abc",

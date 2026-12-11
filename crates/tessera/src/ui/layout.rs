@@ -4,6 +4,13 @@
 //! Everything here is plain geometry, so a panel is described by a [`Rect`] and
 //! composing a frame is a constants-only concern. Re-tuning placement (log side
 //! or width, panel height, slot width) is a change to these numbers alone.
+//!
+//! The numbers below are *logical* cells: the accepted placement of every
+//! region. The world viewport draws them with tiles in its own profile; the UI
+//! draws the same rectangles in its own, denser profile, where one logical cell
+//! is [`UI_DENSITY`] cells on each axis ([`dense`], [`Rect::dense`]). Because a
+//! UI cell is one glyph, a logical text row carries [`UI_DENSITY`] times the
+//! characters at the same accepted position.
 
 /// The world viewport size in cells (the zone is drawn 1:1 into it).
 pub const WORLD_W: u32 = 80;
@@ -28,6 +35,21 @@ pub const PANEL_Y: u32 = WORLD_H;
 /// The full screen grid the renderer is sized for.
 pub const SCREEN_W: u32 = WORLD_W + LOG_W;
 pub const SCREEN_H: u32 = WORLD_H + PANEL_H;
+
+/// How many UI-profile cells one logical cell spans on each axis. The approved
+/// density is 2: the UI profile is twice as wide and twice as tall in cells as
+/// the logical screen grid, while covering the same area in design pixels (a
+/// UI cell is 8px, a world tile 16px).
+pub const UI_DENSITY: u32 = 2;
+
+/// One logical cell's coordinate on the UI profile's axis.
+pub const fn dense(n: u32) -> u32 {
+    n * UI_DENSITY
+}
+
+/// The UI profile's cell grid: the logical screen grid at [`UI_DENSITY`].
+pub const UI_W: u32 = dense(SCREEN_W);
+pub const UI_H: u32 = dense(SCREEN_H);
 
 /// Ability-slot columns along the bottom panel (one column per granted slot).
 pub const SLOT_COUNT: usize = 7;
@@ -69,6 +91,13 @@ impl Rect {
         }
         Self::new(self.x + 1, self.y + 1, self.w - 2, self.h - 2)
     }
+
+    /// The same rectangle placed on the UI profile: every logical cell is a
+    /// [`UI_DENSITY`]-sized block of UI cells, so the region covers the same
+    /// area in design pixels and holds twice the cells on each axis.
+    pub const fn dense(&self) -> Self {
+        Self::new(dense(self.x), dense(self.y), dense(self.w), dense(self.h))
+    }
 }
 
 /// The world viewport (top-left corner of the screen).
@@ -77,6 +106,13 @@ pub const WORLD_RECT: Rect = Rect::new(0, 0, WORLD_W, WORLD_H);
 pub const LOG_RECT: Rect = Rect::new(LOG_X, 0, LOG_W, WORLD_H);
 /// The bottom HUD / ability panel.
 pub const PANEL_RECT: Rect = Rect::new(0, PANEL_Y, SCREEN_W, PANEL_H);
+
+/// The UI profile's whole cell grid: every accepted region at [`UI_DENSITY`].
+pub const UI_RECT: Rect = Rect::new(0, 0, UI_W, UI_H);
+/// The three accepted regions in UI-profile cells.
+pub const WORLD_RECT_UI: Rect = WORLD_RECT.dense();
+pub const LOG_RECT_UI: Rect = LOG_RECT.dense();
+pub const PANEL_RECT_UI: Rect = PANEL_RECT.dense();
 
 #[cfg(test)]
 mod tests {

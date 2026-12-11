@@ -13,6 +13,8 @@ use std::sync::{Arc, RwLock};
 use hecs::Entity;
 use tessera::scripting::ScriptBridge;
 use tessera::sim::{PlayerAction, Sim, build_cells_at};
+use tessera::ui::layout::{UI_H, UI_RECT, UI_W, dense};
+use tessera::ui::shell::Frame;
 use tessera::ui::{layout, panel, shell, snapshot, ui_chars};
 use tessera_core::ecs::EntityBroker;
 use tessera_core::ecs::Part;
@@ -129,24 +131,39 @@ fn harness() -> Harness {
     }
 }
 
-fn compose_frame(h: &Harness) -> Vec<Cell> {
+fn compose_frame(h: &Harness) -> Frame {
     let targets = h.sim.renderables();
     let world = build_cells_at(h.sim.map(), &h.tiles, &h.atlas, &targets, (0, 0));
     let snap = snapshot::build(&h.sim, &h.world);
     shell::compose(&world, &snap, &h.atlas)
 }
 
-fn cell_at(frame: &[Cell], x: u32, y: u32) -> &Cell {
+/// The world-profile cell at a tile coordinate.
+fn cell_at(frame: &Frame, x: u32, y: u32) -> &Cell {
     frame
+        .world
         .iter()
         .find(|c| c.x == x && c.y == y)
-        .expect("every screen cell is drawn")
+        .expect("every viewport cell is drawn")
 }
 
-fn read_text(frame: &[Cell], atlas: &Atlas, x: u32, y: u32, len: u32) -> String {
+/// The UI-profile cell at a UI-grid coordinate.
+fn ui_cell_at(frame: &Frame, x: u32, y: u32) -> &Cell {
+    frame
+        .ui
+        .iter()
+        .find(|c| c.x == x && c.y == y)
+        .expect("the UI regions are fully composed")
+}
+
+fn text_of(cells: &[Cell], atlas: &Atlas, x: u32, y: u32, len: u32) -> String {
     (x..x + len)
         .map(|cx| {
-            let glyph = cell_at(frame, cx, y).glyph;
+            let glyph = cells
+                .iter()
+                .find(|c| c.x == cx && c.y == y)
+                .map(|c| c.glyph)
+                .unwrap_or_else(|| atlas.slot(' '));
             (0x20u8..=0x7e)
                 .map(|b| b as char)
                 .chain(tessera::ui::BOX_CHARS.iter().copied())
@@ -154,6 +171,17 @@ fn read_text(frame: &[Cell], atlas: &Atlas, x: u32, y: u32, len: u32) -> String 
                 .unwrap_or('?')
         })
         .collect()
+}
+
+/// Read a UI-profile row starting at a UI-grid coordinate.
+fn read_text(frame: &Frame, atlas: &Atlas, x: u32, y: u32, len: u32) -> String {
+    text_of(&frame.ui, atlas, x, y, len)
+}
+
+/// Read one accepted logical row span: the UI profile draws it at `dense(y)`
+/// starting at `dense(x)`, so the same span carries twice the characters.
+fn read_row(frame: &Frame, atlas: &Atlas, x: u32, y: u32, len: u32) -> String {
+    read_text(frame, atlas, dense(x), dense(y), dense(len))
 }
 
 #[test]
@@ -263,9 +291,23 @@ fn the_frame_draws_the_world_entities_inside_the_viewport() {
     // The player and goblin are drawn at their cells, not just in the log.
     assert_eq!(cell_at(&frame, 1, 1).glyph, h.atlas.slot(player_ch));
     assert_eq!(cell_at(&frame, 3, 1).glyph, h.atlas.slot(goblin_ch));
-    // The log column starts where the viewport ends.
-    assert_eq!(cell_at(&frame, layout::LOG_X, 0).glyph, h.atlas.slot('┌'));
-    assert_eq!(cell_at(&frame, 0, layout::PANEL_Y).glyph, h.atlas.slot('┌'));
+    // The log column and the HUD panel start where the viewport ends, on the
+    // UI profile at their doubled origins.
+    assert_eq!(
+        ui_cell_at(&frame, dense(layout::LOG_X), 0).glyph,
+        h.atlas.slot('┌')
+    );
+    assert_eq!(
+        ui_cell_at(&frame, 0, dense(layout::PANEL_Y)).glyph,
+        h.atlas.slot('┌')
+    );
+    // The world layer never reaches into either region.
+    assert!(
+        frame
+            .world
+            .iter()
+            .all(|c| c.x < layout::WORLD_W && c.y < layout::WORLD_H)
+    );
 }
 
 #[test]
@@ -274,20 +316,21 @@ fn the_hud_and_log_show_live_values() {
     h.sim.submit_action(PlayerAction::Wait).expect("wait");
     let frame = compose_frame(&h);
     let hp = sim_hp(&h);
-    let hud = read_text(&frame, &h.atlas, 2, layout::HUD_ROW, 10);
+    let hud = read_row(&frame, &h.atlas, 2, layout::HUD_ROW, 10);
     assert!(
         hud.starts_with(&format!("HP {hp}/")),
         "HUD HP readout: {hp} -> {hud:?}"
     );
-    let clock = read_text(&frame, &h.atlas, 86, layout::HUD_ROW, 8);
-    assert_eq!(clock, "turn 1  ");
+    let clock = read_row(&frame, &h.atlas, 86, layout::HUD_ROW, 8);
+    assert!(clock.starts_with("turn 1"), "turn clock: {clock:?}");
     // The log column's last interior row carries the newest event line.
+    let inner = layout::LOG_RECT.inner();
     let log_row = read_text(
         &frame,
         &h.atlas,
-        layout::LOG_RECT.inner().x,
-        layout::LOG_RECT.inner().y + layout::LOG_RECT.inner().h - 1,
-        22,
+        dense(inner.x),
+        dense(inner.y + inner.h - 1),
+        dense(inner.w),
     );
     assert!(!log_row.trim().is_empty(), "log tail must be visible");
     let newest = h.sim.log().last().expect("a log line");
@@ -303,8 +346,15 @@ fn a_redraw_of_an_unchanged_sim_is_byte_identical() {
     let h = harness();
     let first = compose_frame(&h);
     let second = compose_frame(&h);
-    assert_eq!(first.len(), second.len());
-    for (a, b) in first.iter().zip(second.iter()) {
+    assert_eq!(first.world.len(), second.world.len());
+    assert_eq!(first.ui.len(), second.ui.len());
+    for (a, b) in first.world.iter().zip(second.world.iter()) {
+        assert_eq!(
+            (a.x, a.y, a.glyph, a.fg, a.bg),
+            (b.x, b.y, b.glyph, b.fg, b.bg)
+        );
+    }
+    for (a, b) in first.ui.iter().zip(second.ui.iter()) {
         assert_eq!(
             (a.x, a.y, a.glyph, a.fg, a.bg),
             (b.x, b.y, b.glyph, b.fg, b.bg)
@@ -313,22 +363,64 @@ fn a_redraw_of_an_unchanged_sim_is_byte_identical() {
 }
 
 #[test]
-fn the_composed_frame_covers_the_screen_exactly_once() {
+fn each_profile_covers_its_own_area_exactly_once() {
     let h = harness();
     let frame = compose_frame(&h);
-    assert_eq!(frame.len(), (layout::SCREEN_W * layout::SCREEN_H) as usize);
-    let mut seen = vec![false; (layout::SCREEN_W * layout::SCREEN_H) as usize];
-    for c in &frame {
-        let i = (c.y * layout::SCREEN_W + c.x) as usize;
-        assert!(!seen[i], "cell ({},{}) composed twice", c.x, c.y);
+    // The world pass covers the tile viewport, one instance per tile.
+    assert_eq!(
+        frame.world.len(),
+        (layout::WORLD_W * layout::WORLD_H) as usize
+    );
+    let mut seen = vec![false; (layout::WORLD_W * layout::WORLD_H) as usize];
+    for c in &frame.world {
+        assert!(
+            c.x < layout::WORLD_W && c.y < layout::WORLD_H,
+            "({},{})",
+            c.x,
+            c.y
+        );
+        let i = (c.y * layout::WORLD_W + c.x) as usize;
+        assert!(!seen[i], "world cell ({},{}) composed twice", c.x, c.y);
         seen[i] = true;
     }
-    assert!(seen.iter().all(|s| *s), "a screen cell was never composed");
+    assert!(
+        seen.iter().all(|s| *s),
+        "a viewport cell was never composed"
+    );
+
+    // The UI pass covers the log column and the HUD panel, nothing else: the
+    // world viewport's area of the UI grid stays unwritten so the tile pass
+    // shows through.
+    let mut seen_ui = vec![false; (UI_W * UI_H) as usize];
+    for c in &frame.ui {
+        assert!(
+            UI_RECT.contains(c.x, c.y),
+            "({},{}) escapes the UI grid",
+            c.x,
+            c.y
+        );
+        assert!(
+            !layout::WORLD_RECT_UI.contains(c.x, c.y),
+            "the UI layer must not paint over the world viewport: ({},{})",
+            c.x,
+            c.y
+        );
+        let i = (c.y * UI_W + c.x) as usize;
+        assert!(!seen_ui[i], "UI cell ({},{}) composed twice", c.x, c.y);
+        seen_ui[i] = true;
+    }
+    for rect in [layout::LOG_RECT_UI, layout::PANEL_RECT_UI] {
+        for y in rect.y..rect.y + rect.h {
+            for x in rect.x..rect.x + rect.w {
+                assert!(seen_ui[(y * UI_W + x) as usize], "({x},{y}) never composed");
+            }
+        }
+    }
 }
 
 /// Compose a frame from hand-written log entries, so the message-log layout can
 /// be asserted without driving the simulation.
-fn compose_log(h: &Harness, entries: Vec<String>) -> Vec<Cell> {
+fn compose_log(h: &Harness, entries: Vec<String>) -> Frame {
     let snap = snapshot::UiSnapshot {
         log_tail: entries,
         ..snapshot::UiSnapshot::default()
@@ -336,8 +428,8 @@ fn compose_log(h: &Harness, entries: Vec<String>) -> Vec<Cell> {
     shell::compose(&[], &snap, &h.atlas)
 }
 
-/// The log column keeps the approved readable width without stealing from the
-/// world viewport, and the whole screen grid still tiles.
+/// The log column keeps the approved logical width without stealing from the
+/// world viewport, and its text area is twice as wide in UI cells.
 #[test]
 fn the_log_column_is_wider_but_the_world_viewport_is_unchanged() {
     assert_eq!(layout::WORLD_W, 80, "the world viewport keeps its 80 cells");
@@ -346,17 +438,29 @@ fn the_log_column_is_wider_but_the_world_viewport_is_unchanged() {
         "log column {} is outside the approved 32-36 band",
         layout::LOG_W
     );
-    assert_eq!(layout::LOG_RECT.inner().w, 32, "the log's text width");
+    assert_eq!(
+        layout::LOG_RECT.inner().w,
+        32,
+        "the log's logical text width"
+    );
+    assert_eq!(
+        dense(layout::LOG_RECT.inner().w),
+        64,
+        "the log's text width in UI cells"
+    );
     assert_eq!(layout::SCREEN_W, layout::WORLD_W + layout::LOG_W);
     assert_eq!(layout::LOG_RECT.x, layout::WORLD_W);
 
     let h = harness();
     let frame = compose_frame(&h);
-    // The log panel's border is where the viewport ends, and reaches the screen
-    // edge, so no world cell can leak into the text area.
-    assert_eq!(cell_at(&frame, layout::LOG_X, 0).glyph, h.atlas.slot('┌'));
+    // The log panel's border is where the viewport ends, and reaches the UI
+    // grid's edge, so no world cell can leak into the text area.
     assert_eq!(
-        cell_at(&frame, layout::SCREEN_W - 1, 0).glyph,
+        ui_cell_at(&frame, dense(layout::LOG_X), 0).glyph,
+        h.atlas.slot('┌')
+    );
+    assert_eq!(
+        ui_cell_at(&frame, dense(layout::SCREEN_W) - 1, 0).glyph,
         h.atlas.slot('┐')
     );
 }
@@ -370,8 +474,9 @@ fn wrapped_log_entries_are_separated_and_never_overlap() {
     let second = "you strike a glancing blow; the goblin staggers but keeps its feet".to_string();
     let frame = compose_log(&h, vec![first.clone(), second.clone()]);
     let inner = layout::LOG_RECT.inner();
+    let width = dense(inner.w);
 
-    let rows = shell::log_rows(&[first.clone(), second.clone()], inner.w, inner.h);
+    let rows = shell::log_rows(&[first.clone(), second.clone()], width, inner.h);
     assert!(rows.len() > 2, "both entries wrap: {rows:?}");
     assert_eq!(rows[0].kind, shell::LogRowKind::Entry);
     assert!(
@@ -390,14 +495,18 @@ fn wrapped_log_entries_are_separated_and_never_overlap() {
     let mut blank_rows = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let y = top + i as u32;
-        let drawn = read_text(&frame, &h.atlas, inner.x, y, inner.w);
+        let drawn = read_text(&frame, &h.atlas, dense(inner.x), dense(y), width);
         match row.kind {
             shell::LogRowKind::Separator => {
                 assert_eq!(drawn.trim(), "", "separator row is blank");
                 blank_rows.push(y);
             }
             shell::LogRowKind::Entry => {
-                assert_eq!(drawn, format!("{:<32}", row.text));
+                assert_eq!(
+                    drawn,
+                    format!("{:width$}", row.text, width = width as usize),
+                    "entry row"
+                );
             }
             shell::LogRowKind::Continuation => {
                 assert!(
@@ -405,7 +514,10 @@ fn wrapped_log_entries_are_separated_and_never_overlap() {
                     "continuation is indented: {drawn:?}"
                 );
                 // Dimmed, so a wrapped tail never reads as a fresh entry.
-                assert_eq!(cell_at(&frame, inner.x + 2, y).fg, panel::DIM);
+                assert_eq!(
+                    ui_cell_at(&frame, dense(inner.x) + 2, dense(y)).fg,
+                    panel::DIM
+                );
             }
         }
     }
@@ -421,7 +533,11 @@ fn wrapped_log_entries_are_separated_and_never_overlap() {
     let terrain = h.atlas.slot('.');
     for y in inner.y..inner.y + inner.h {
         for x in inner.x..inner.x + inner.w {
-            assert_ne!(cell_at(&frame, x, y).glyph, terrain, "log cell ({x},{y})");
+            assert_ne!(
+                ui_cell_at(&frame, dense(x), dense(y)).glyph,
+                terrain,
+                "log cell ({x},{y})"
+            );
         }
     }
 }
@@ -436,8 +552,9 @@ fn the_newest_log_entry_stays_visible_when_the_column_fills_up() {
         .collect();
     let frame = compose_log(&h, entries.clone());
     let inner = layout::LOG_RECT.inner();
+    let width = dense(inner.w);
 
-    let rows = shell::log_rows(&entries, inner.w, inner.h);
+    let rows = shell::log_rows(&entries, width, inner.h);
     assert!(
         rows.len() <= inner.h as usize,
         "never more rows than the column has: {} > {}",
@@ -445,7 +562,15 @@ fn the_newest_log_entry_stays_visible_when_the_column_fills_up() {
         inner.h
     );
     let drawn: Vec<String> = (0..inner.h)
-        .map(|row| read_text(&frame, &h.atlas, inner.x, inner.y + row, inner.w))
+        .map(|row| {
+            read_text(
+                &frame,
+                &h.atlas,
+                dense(inner.x),
+                dense(inner.y + row),
+                width,
+            )
+        })
         .collect();
     let newest_row = drawn.last().expect("a row").clone();
     assert!(
