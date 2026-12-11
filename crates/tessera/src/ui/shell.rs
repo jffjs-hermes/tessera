@@ -509,8 +509,8 @@ fn log_cells(snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
 mod tests {
     use super::*;
     use crate::ui::layout::{
-        HUD_ROW, LOG_RECT, LOG_RECT_UI, PANEL_RECT_UI, SLOT_DETAIL_ROW, SLOT_STATE_ROW, STATUS_ROW,
-        UI_H, UI_W, WORLD_H, WORLD_W, dense,
+        HUD_ROW, LOG_RECT, LOG_RECT_UI, PANEL_RECT_UI, PANEL_Y, SCREEN_W, SLOT_DETAIL_ROW,
+        SLOT_STATE_ROW, STATUS_ROW, UI_H, UI_W, WORLD_H, WORLD_W, dense,
     };
     use crate::ui::snapshot::{self, AbilitySlot, PlayerView, StatusChip};
     use crate::ui::ui_chars;
@@ -976,6 +976,45 @@ mod tests {
         assert!(
             frame.ui.iter().all(|c| !(c.x == 6 && c.y == 3)),
             "the preview must not be painted into the UI layer"
+        );
+    }
+
+    #[test]
+    fn a_dialog_is_the_last_overlay_and_stays_inside_the_ui_grid() {
+        use crate::ui::dialog::{DialogLine, DialogView};
+        let a = atlas();
+        let line = "row of inventory detail text that is long enough to widen it";
+        let view = DialogView {
+            title: "INVENTORY".to_string(),
+            lines: (0..52)
+                .map(|_| DialogLine {
+                    text: line.to_string(),
+                    dim: false,
+                })
+                .collect(),
+            selection: Some(1),
+            footer: "enter equip  esc close".to_string(),
+        };
+        let plain = compose(&world_cells(&a), &sample_snapshot(), &a);
+        let frame = compose_with_panel(&world_cells(&a), &sample_snapshot(), &view, &a);
+        // Every UI cell stays inside the UI grid, and the world layer keeps its
+        // own cells: a tall dialog is clipped by the profile, not by the world.
+        assert!(frame.ui.iter().all(|c| c.x < UI_W && c.y < UI_H));
+        assert_eq!(frame.world.len(), plain.world.len());
+        // The dialog is centred on the UI grid and reaches into both the log
+        // column and the HUD panel; it is drawn last, so it wins there.
+        let log_under_dialog = (dense(LOG_RECT.x) + 2, dense(PANEL_Y));
+        assert_ne!(
+            ui_glyph(&frame, log_under_dialog.0, log_under_dialog.1),
+            ui_glyph(&plain, log_under_dialog.0, log_under_dialog.1),
+            "the dialog must paint over the HUD panel"
+        );
+        // The panel's own border is still there outside the dialog's rect.
+        let outside = dense(SCREEN_W) - 2;
+        assert_eq!(
+            ui_glyph(&frame, outside, dense(PANEL_Y)),
+            ui_glyph(&plain, outside, dense(PANEL_Y)),
+            "the dialog must not repaint the whole panel"
         );
     }
 

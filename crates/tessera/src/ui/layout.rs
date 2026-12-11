@@ -147,6 +147,37 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_grid_is_the_logical_grid_at_the_approved_density() {
+        assert_eq!(UI_DENSITY, 2);
+        assert_eq!(dense(0), 0);
+        assert_eq!(dense(3), 6);
+        assert_eq!((UI_W, UI_H), (SCREEN_W * UI_DENSITY, SCREEN_H * UI_DENSITY));
+        assert_eq!((UI_W, UI_H), (228, 114), "the shipped 114x57 layout at 2x");
+        assert_eq!(UI_RECT, Rect::new(0, 0, 228, 114));
+    }
+
+    #[test]
+    fn dense_rects_keep_the_accepted_regions_and_double_their_cells() {
+        // The same rectangles, expressed in UI-profile cells.
+        assert_eq!(WORLD_RECT.dense(), Rect::new(0, 0, 160, 100));
+        assert_eq!(LOG_RECT.dense(), Rect::new(160, 0, 68, 100));
+        assert_eq!(PANEL_RECT.dense(), Rect::new(0, 100, 228, 14));
+        assert_eq!(WORLD_RECT_UI, WORLD_RECT.dense());
+        assert_eq!(LOG_RECT_UI, LOG_RECT.dense());
+        assert_eq!(PANEL_RECT_UI, PANEL_RECT.dense());
+        // The dense regions still tile the screen, now in UI cells.
+        let dense_area = WORLD_RECT_UI.w * WORLD_RECT_UI.h
+            + LOG_RECT_UI.w * LOG_RECT_UI.h
+            + PANEL_RECT_UI.w * PANEL_RECT_UI.h;
+        assert_eq!(dense_area, UI_W * UI_H);
+        // A dense region contains exactly the doubled logical cells.
+        assert!(LOG_RECT_UI.contains(dense(LOG_X), 0));
+        assert!(LOG_RECT_UI.contains(dense(SCREEN_W) - 1, dense(WORLD_H) - 1));
+        assert!(!LOG_RECT_UI.contains(dense(LOG_X) - 1, 0));
+        assert!(!PANEL_RECT_UI.contains(0, dense(PANEL_Y) - 1));
+    }
+
+    #[test]
     fn rect_inner_excludes_the_border() {
         let r = Rect::new(4, 5, 6, 3).inner();
         assert_eq!(r, Rect::new(5, 6, 4, 1));
