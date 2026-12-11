@@ -1,5 +1,6 @@
 struct Globals {
     grid: vec2<u32>,       // cells
+    origin: vec2<f32>,     // physical pixel offset of cell (0,0)
     cell_px: vec2<f32>,    // cell size in pixels
     screen: vec2<f32>,     // surface size in pixels
     atlas_cols: u32,
@@ -29,7 +30,7 @@ fn vs(@builtin(vertex_index) vi: u32, i: Inst) -> VOut {
         vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
         vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
     let c = corners[vi];
-    let px = (vec2<f32>(i.cell) + c) * g.cell_px;
+    let px = g.origin + (vec2<f32>(i.cell) + c) * g.cell_px;
     let ndc = vec2(px.x / g.screen.x * 2.0 - 1.0, 1.0 - px.y / g.screen.y * 2.0);
     let col = f32(i.glyph % g.atlas_cols);
     let row = f32(i.glyph / g.atlas_cols);
