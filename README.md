@@ -42,6 +42,25 @@ mods (default `data/mods`); the shipped `sample-mod` adds a Bogling creature,
 patches the base Goblin's tile and strength, and registers an Attack handler
 that appears in the event log.
 
+### Rendering and UI density
+
+The window draws two cell grids from one glyph atlas into one frame. The map is
+still the 80x50 tile world at 16 design pixels per tile. The native game UI is
+the shipped 114x57 layout (34 log columns beside the world, 7 panel rows under
+it) composed at the approved density of 2 — a 228x114 grid of glyph cells, so
+the log, HUD and dialogs get twice the glyph resolution while the map tiles keep
+their exact geometry. Both grids share one uniform scale and are letterboxed
+when the window is smaller than the frame; a resize or display-density change
+re-fits both, and `Renderer::hit` maps a surface point back to its world tile or
+UI cell (letterbox and out-of-grid points are rejected). Full detail and the
+diagram: [`docs/design/ui-profiles.md`](docs/design/ui-profiles.md).
+
+```sh
+cargo run -q -p tessera -- --ui-frame 2 --zone start --ui-panel pause  # headless frame dump
+cargo test -p tessera --test ui_profiles --test ui_resize_mapping      # resize/DPI/hit-test mapping
+cargo run -q -p tessera --features devtools                            # windowed; resize to watch the re-fit
+```
+
 ### Saves and the debug console (headless)
 
 Saves use the M7 versioned, compressed (`postcard` + `zstd`) format with atomic
