@@ -34,7 +34,7 @@ use tessera_core::vfs::{DirVfs, Vfs};
 use tessera_core::world::{RenderTile, World};
 use tessera_core::zone::{Zone, load_zones};
 use tessera_render::atlas::Atlas;
-use tessera_render::{Cell, Renderer};
+use tessera_render::{Cell, Profiles, Renderer, world_profile};
 use ui::dialog as ui_dialog;
 use ui::state::{self as ui_state, StepCtx, UiEffect, UiKey, UiState};
 use winit::application::ApplicationHandler;
@@ -691,12 +691,12 @@ impl App {
         )
     }
 
-    /// Build the draw cells by reading sim + map state only (pure reader). It
+    /// Build the draw frame by reading sim + map state only (pure reader). It
     /// never dispatches events and never mutates sim state: the world viewport
-    /// cells keep their coordinates, the UI shell composes the HUD panel and
-    /// message-log column around them from one owned snapshot, and an open
-    /// panel is drawn over the frame.
-    fn build_cells(&self) -> Vec<Cell> {
+    /// cells keep their world-tile coordinates on the tile profile, the UI shell
+    /// composes the HUD panel and message-log column on the denser UI profile
+    /// from one owned snapshot, and an open panel is drawn over the UI layer.
+    fn build_frame(&self) -> ui::shell::Frame {
         let world = self
             .sim
             .drawn_cells(&self.content.tiles, &self.content.atlas);
@@ -834,18 +834,25 @@ impl ApplicationHandler<UserEvent> for App {
         let attrs = Window::default_attributes()
             .with_title("Tessera")
             .with_inner_size(PhysicalSize::new(
-                ui::layout::SCREEN_W * 16,
-                ui::layout::SCREEN_H * 16,
+                ui::layout::dense(ui::layout::SCREEN_W) * 8,
+                ui::layout::dense(ui::layout::SCREEN_H) * 8,
             ));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
-        // The renderer is sized for the whole screen grid (world viewport plus
-        // the log column and bottom panel); the window keeps its old cell
-        // budget by scaling the frame to fit.
-        let renderer = Renderer::new(
+        // Two render profiles share the window: the 80x50 tile world at its
+        // historical 16px tile size, and the UI grid at the approved density
+        // (one logical screen cell is two UI cells on each axis). The accepted
+        // layout is the shipped 114x57 composition, which is what the UI profile
+        // is parameterized with.
+        let renderer = Renderer::with_profiles(
             el,
             window.clone(),
-            (ui::layout::SCREEN_W, ui::layout::SCREEN_H),
-            2,
+            Profiles::new(
+                world_profile(),
+                tessera_render::profile::ui_profile_custom(
+                    (ui::layout::SCREEN_W, ui::layout::SCREEN_H),
+                    ui::layout::UI_DENSITY,
+                ),
+            ),
         )
         .expect("init renderer");
         self.atlas_dirty = true;
@@ -912,7 +919,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                let cells = self.build_cells();
+                let frame = self.build_frame();
                 if let Some(r) = &mut self.renderer {
                     if self.atlas_dirty {
                         r.upload_atlas(&self.content.atlas);
@@ -927,17 +934,21 @@ impl ApplicationHandler<UserEvent> for App {
                                 save_hooks: &self.content.save_hooks,
                                 save_dir: &self.args.save_dir,
                             };
-                            r.render_with(&cells, |device, queue, view, enc| {
-                                let mut scene =
-                                    devtools::SceneCtx::new(&window, device, queue, view, enc);
-                                d.paint(&mut scene, &mut self.sim, &cc)
-                            });
+                            r.render_layers_with(
+                                &frame.world,
+                                &frame.ui,
+                                |device, queue, view, enc| {
+                                    let mut scene =
+                                        devtools::SceneCtx::new(&window, device, queue, view, enc);
+                                    d.paint(&mut scene, &mut self.sim, &cc)
+                                },
+                            );
                         } else {
-                            r.render(&cells);
+                            r.render_layers(&frame.world, &frame.ui);
                         }
                     }
                     #[cfg(not(feature = "devtools"))]
-                    r.render(&cells);
+                    r.render_layers(&frame.world, &frame.ui);
                 }
                 self.frames_drawn += 1;
                 if let Some(limit) = self.args.frames {
@@ -992,6 +1003,21 @@ fn startup_console(sim: &mut Sim, content: &Content, args: &Args) {
             Err(e) => println!("[console] error: {e}"),
         }
     }
+}
+
+/// Lay one profile's cells out as a text grid of `w` x `h` characters, resolved
+/// through the atlas. Unwritten cells stay blank: the world region of the UI
+/// layer prints as spaces, which is exactly the part the world pass fills.
+fn text_grid(atlas: &Atlas, cells: &[Cell], w: u32, h: u32) -> Vec<String> {
+    let mut grid = vec![vec![' '; w as usize]; h as usize];
+    for cell in cells {
+        if cell.x < w && cell.y < h {
+            grid[cell.y as usize][cell.x as usize] = atlas.char_of(cell.glyph).unwrap_or('?');
+        }
+    }
+    grid.into_iter()
+        .map(|row| row.into_iter().collect::<String>())
+        .collect()
 }
 
 fn main() -> anyhow::Result<()> {
@@ -1165,21 +1191,44 @@ fn main() -> anyhow::Result<()> {
             }
             (None, None) => ui::shell::compose(&world, &snap, &content.atlas),
         };
-        let mut rows =
-            vec![vec![' '; ui::layout::SCREEN_W as usize]; ui::layout::SCREEN_H as usize];
-        for cell in &frame {
-            let ch = content.atlas.char_of(cell.glyph).unwrap_or('?');
-            rows[cell.y as usize][cell.x as usize] = ch;
+        // One frame, two profiles, two text grids: the world viewport in tile
+        // coordinates, then the UI layer in UI-profile cells. Printing both is
+        // what makes the density visible without a window: the same log and HUD
+        // regions, twice as many characters on each axis.
+        let world_bounds = ui::shell::Frame::world_bounds();
+        println!("world {}x{} profile=tiles", world_bounds.w, world_bounds.h);
+        for row in text_grid(&content.atlas, &frame.world, world_bounds.w, world_bounds.h) {
+            println!("{}", row.trim_end());
         }
-        for row in rows {
-            println!("{}", row.into_iter().collect::<String>().trim_end());
+        let ui_bounds = ui::shell::Frame::ui_bounds();
+        let [viewport, log, panel] = ui::shell::Frame::ui_regions();
+        println!(
+            "ui {}x{} profile=ui density={} viewport={}x{} log={},{} {}x{} panel={},{} {}x{}",
+            ui_bounds.w,
+            ui_bounds.h,
+            ui::layout::UI_DENSITY,
+            viewport.w,
+            viewport.h,
+            log.x,
+            log.y,
+            log.w,
+            log.h,
+            panel.x,
+            panel.y,
+            panel.w,
+            panel.h
+        );
+        for row in text_grid(&content.atlas, &frame.ui, ui_bounds.w, ui_bounds.h) {
+            println!("{}", row.trim_end());
         }
         println!(
-            "ui-frame hp={} turn={} clock={} panel={}",
+            "ui-frame hp={} turn={} clock={} panel={} world_cells={} ui_cells={}",
             snap.player.hp,
             snap.player_turns,
             snap.clock,
-            args.ui_panel.as_deref().unwrap_or("play")
+            args.ui_panel.as_deref().unwrap_or("play"),
+            frame.world.len(),
+            frame.ui.len()
         );
         return Ok(());
     }

@@ -16,7 +16,7 @@ use tessera_render::atlas::Atlas;
 
 use crate::sim::Sim;
 
-use super::layout::{Rect, SCREEN_H, SCREEN_W};
+use super::layout::{Rect, SCREEN_H, SCREEN_W, dense};
 use super::panel::{self, DIM, PANEL_BG, TEXT};
 use super::state::{
     ATTRIBUTES, CreationStep, Dialog, PAUSE_ITEMS, PanelKind, RaceOption, TITLE_ITEMS, UiState,
@@ -446,8 +446,14 @@ fn profile(values: &std::collections::BTreeMap<String, i64>) -> String {
         .join(" ")
 }
 
-/// Paint one panel centred over the screen grid: a bordered box, the framed
-/// title, the rows (with `>` marking the selected one) and the footer hint.
+/// Paint one panel centred over the UI grid: a bordered box, the framed title,
+/// the rows (with `>` marking the selected one) and the footer hint.
+///
+/// The box is the accepted logical one placed on the UI profile at [`dense`]
+/// density, so it covers the same area it always did while its interior holds
+/// twice the characters per row. Rows keep the accepted line positions, and the
+/// whole box stays inside the UI grid, so a panel can never bleed past its
+/// profile's clip bounds.
 pub fn panel_cells(view: &DialogView, atlas: &Atlas) -> Vec<Cell> {
     let widest = view
         .lines
@@ -466,7 +472,7 @@ pub fn panel_cells(view: &DialogView, atlas: &Atlas) -> Vec<Cell> {
         height,
     );
 
-    let mut out = panel::panel(rect, &view.title, atlas);
+    let mut out = panel::panel(rect.dense(), &view.title, atlas);
     let inner = rect.inner();
     if inner.w == 0 || inner.h < 2 {
         return out;
@@ -482,9 +488,9 @@ pub fn panel_cells(view: &DialogView, atlas: &Atlas) -> Vec<Cell> {
         let text = format!("{marker}{}", line.text);
         let fg = if line.dim { DIM } else { TEXT };
         out.extend(panel::text_line(
-            inner.x,
-            inner.y + row as u32,
-            inner.w,
+            dense(inner.x),
+            dense(inner.y + row as u32),
+            dense(inner.w),
             &text,
             fg,
             PANEL_BG,
@@ -492,9 +498,9 @@ pub fn panel_cells(view: &DialogView, atlas: &Atlas) -> Vec<Cell> {
         ));
     }
     out.extend(panel::text_line(
-        inner.x,
-        inner.y + inner.h - 1,
-        inner.w,
+        dense(inner.x),
+        dense(inner.y + inner.h - 1),
+        dense(inner.w),
         &view.footer,
         DIM,
         PANEL_BG,
