@@ -48,7 +48,7 @@ fn the_ui_profile_is_the_shipped_layout_at_the_approved_density() {
         profiles.frame_size(),
         (
             profiles.world.pixel_size().0 + LOG_RECT.w * 16,
-            WORLD_H * 16 + PANEL_RECT.h as u32 * 16
+            WORLD_H * 16 + PANEL_RECT.h * 16
         )
     );
     assert_eq!(profiles.capacities(), (4000, UI_W as usize * UI_H as usize));
