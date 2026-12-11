@@ -4,6 +4,13 @@ The game UI is a view/control layer over the deterministic simulation. It is
 composed as cells in the same `wgpu` instanced-cell renderer and glyph atlas as
 the world; it is not an `egui` application.
 
+The composed frame carries two layers. The world layer is the 80x50 tile grid
+(`world_profile()`); the UI layer is the shipped 114x57 logical layout at the
+approved density of 2 (`ui_profile_custom((SCREEN_W, SCREEN_H), UI_DENSITY)`),
+i.e. a 228x114 grid of glyph cells. Both are fitted into the window as one
+frame — see [World and UI render profiles](ui-profiles.md) for the coordinate
+transforms, the resize/display-density path, and the pointer mapping.
+
 ```mermaid
 flowchart TD
     Key["winit keyboard input"] --> Step["ui::state::step\nUiState + UiKey"]
@@ -12,7 +19,8 @@ flowchart TD
     Sim --> Snapshot["ui::snapshot::build\nowned UiSnapshot"]
     Snapshot --> Compose["ui::shell::compose\nworld + HUD + log + dialog"]
     Compose --> Cells["tessera-render\ninstanced cells + glyph atlas"]
-    Cells --> Frame["desktop frame"]
+    Cells --> Fit["Renderer::render_layers_with\nProfiles::view: world pass, UI pass"]
+    Fit --> Frame["desktop frame"]
     Sim --> Save["save::save / Sim::load"]
     Save --> RenderTile["RenderTile + Sim::renderables"]
     RenderTile --> Snapshot
@@ -34,6 +42,9 @@ flowchart TD
 - `ui::shell::compose` overlays the HUD, persistent message log, menus, gear
   panels, and targeting preview on world cells. The unchanged simulation
   produces byte-identical composed cells.
+- `ui::shell` returns two cell lists, and the renderer keeps their geometry
+  apart: the world cells are mapped through the world profile, the UI cells
+  through the UI profile. Neither grid changes the other's cell size.
 - `ui::state::step` owns navigation, selection, and cursor state. Confirmed
   choices become ordinary input/actions and go through the existing event bus.
   The UI never owns simulation state, feeds the RNG, decides legality, timing,
@@ -44,15 +55,34 @@ flowchart TD
   Save/continue restores it separately so `Sim::renderables` and drawn cells
   remain visible after loading.
 
+## Composition and density
+
+- `ui::layout` defines the accepted logical rectangles (`WORLD_RECT`,
+  `LOG_RECT`, `PANEL_RECT`) at one logical cell per character, then exposes
+  their dense equivalents (`.dense()`, `*_RECT_UI`, `UI_W`, `UI_H`). A logical
+  cell is `UI_DENSITY` glyph cells on each axis; two UI cells therefore abut on
+  one 16px world tile edge.
+- The layout itself is unchanged by density: the log stays 34 logical columns
+  beside the 80-tile viewport, the HUD stays 7 logical rows under the 50-tile
+  viewport. Density only buys glyph resolution inside those regions.
+- The frame both profiles share is `Profiles::frame_size()` (1824x912 design
+  pixels). A window smaller than the frame scales the whole frame down
+  uniformly and centres it with letterbox bars; the tile geometry never
+  distorts.
+- The window path re-fits on `WindowEvent::Resized` and on
+  `WindowEvent::ScaleFactorChanged`; a zero-sized surface is a no-op.
+
 ## Human verification
 
 From the repository root:
 
 ```sh
+cargo run -q -p tessera -- --ui-frame 2 --zone start --ui-panel pause
 cargo run -p tessera -- --ui-frame 2 --ui-panel title
 cargo run -p tessera -- --ui-frame 2 --ui-panel creation
 cargo run -p tessera -- --ui-frame 2 --ui-panel inventory
 cargo test -p tessera --test ui_shell --test ui_menus --test ui_targeting
+cargo test -p tessera --test ui_profiles --test ui_resize_mapping
 ```
 
 The text frame path is the display-free verification surface. It should show a

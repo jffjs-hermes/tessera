@@ -90,6 +90,7 @@ The implementation-level diagrams live in [`docs/design/`](design/README.md):
 - [Script bridge](design/script-bridge.md)
 - [World, zones, generation, and spatial queries](design/world.md)
 - [Native game UI](design/ui.md)
+- [World and UI render profiles](design/ui-profiles.md)
 
 They use the current Rust identifiers and mark planned boundaries explicitly.
 
@@ -134,6 +135,27 @@ parts.Render = { tile = "creature.goblin" }
 - Hot reload updates the screen on save.
 - Qud-style recoloring: sprites authored in grayscale (or two marker colors) and tinted from
   `fg`/`detail` at draw time.
+
+### World and UI render profiles
+
+One window, one surface, two cell grids in one frame:
+
+- `world_profile()` — the tile world, 80x50 tiles at 16 design pixels per tile. Tile geometry
+  never changes with window size or UI density.
+- `ui_profile_custom((SCREEN_W, SCREEN_H), UI_DENSITY)` — the native game UI at the approved
+  density of 2: each logical text cell is two glyph cells per axis, so the shipped 114x57 shell
+  (34 log columns beside the world, 7 panel rows under it) composes into a 228x114 grid of 8px
+  glyph cells. Density raises glyph resolution; it does not move the accepted regions.
+- `Profiles::view(surface, FitPolicy::Letterbox)` fits both grids as one frame with a single
+  uniform scale and centred letterbox bars on windows smaller than the frame. `Renderer::resize`
+  and `WindowEvent::ScaleFactorChanged` re-derive that transform; a zero-sized surface is a
+  no-op. `Renderer::hit` / `Renderer::cell_at` invert it for pointer hit testing and reject
+  letterbox or out-of-grid points.
+
+Draw order is fixed: the world pass clears the surface, the UI pass loads on top, and the
+devtools-only `egui` overlay loads last. See
+[World and UI render profiles](design/ui-profiles.md) for the transform details and runnable
+commands, and [Native game UI](design/ui.md) for the UI/control boundary.
 
 ## 6. Mod and script safety
 
