@@ -7,7 +7,9 @@
 //! bottom edge. Nothing here needs a GPU — it is the same pure mapping the
 //! renderer writes into its pass uniforms.
 
-use tessera_render::profile::{PhysicalRect, ProfileKind};
+use tessera_render::profile::{
+    PhysicalRect, ProfileKind, Profiles, ui_profile_custom, world_profile,
+};
 use tessera_render::{FitPolicy, approved};
 
 /// The approved logical layout, in world tiles / UI logical cells.
@@ -97,6 +99,22 @@ fn main() {
             cols.start, cols.end, rows.start, rows.end
         );
     }
+    // The shipped app shell composes 114x57 logical cells (one panel row more
+    // than the approved 114x56 design). The P2 migration renders that through
+    // the custom profile entry point; show that it maps at 2x and leaves the
+    // world viewport exactly where the approved profile puts it.
+    let shipped = Profiles::new(world_profile(), ui_profile_custom((114, 57), UI_DENSITY));
+    let shipped_view = shipped.view((1920, 1080), FitPolicy::Letterbox);
+    let shipped_world = shipped_view.profile(&shipped.world);
+    let shipped_ui = shipped_view.profile(&shipped.ui);
+    println!(
+        "\nshipped 114x57 shell: ui grid {:?} frame {:?} | world viewport {:?} | ui panel row {}",
+        shipped.ui.grid,
+        shipped.frame_size(),
+        shipped_world.bounds(),
+        shipped_ui.rect(0, 50 * UI_DENSITY).y - shipped_ui.origin().1
+    );
+
     println!(
         "\npass order: {:?} (world clears, ui loads on top)",
         profiles

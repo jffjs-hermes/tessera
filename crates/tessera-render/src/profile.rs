@@ -133,15 +133,28 @@ pub const fn world_profile() -> ProfileGeometry {
 /// The approved logical UI design, in cells, before density is applied.
 pub const UI_LOGICAL_GRID: (u32, u32) = (114, 56);
 
-/// The UI grid at `density`: each logical cell is `density` cells wide, and a
-/// cell is 8 design pixels (one glyph) regardless of density. At the approved
+/// A UI profile for an arbitrary `logical` design grid at `density`: each
+/// logical cell is `density` cells wide, and a cell is 8 design pixels (one
+/// glyph) regardless of density.
+///
+/// Migrating callers should pass the design they actually compose rather than
+/// the approved constant, e.g. the shipped 114x57 shell (80 world + 34 log
+/// columns, 50 world + 7 panel rows):
+///
+/// ```
+/// # use tessera_render::profile::*;
+/// let shipped = ui_profile_custom((114, 57), 2);
+/// assert_eq!(shipped.grid, (228, 114));
+/// ```
+pub const fn ui_profile_custom(logical: (u32, u32), density: u32) -> ProfileGeometry {
+    ProfileGeometry::new((0, 0), (logical.0 * density, logical.1 * density), 8)
+}
+
+/// The approved logical UI design at `density`. A convenience wrapper over
+/// [`ui_profile_custom`] that pins the 114x56 design grid; at the approved
 /// density of 2 the grid is 228x112 and exactly covers the 80x50 world frame.
 pub const fn ui_profile(density: u32) -> ProfileGeometry {
-    ProfileGeometry::new(
-        (0, 0),
-        (UI_LOGICAL_GRID.0 * density, UI_LOGICAL_GRID.1 * density),
-        8,
-    )
+    ui_profile_custom(UI_LOGICAL_GRID, density)
 }
 
 /// The approved UI density: two UI cells per world tile edge.
@@ -427,6 +440,60 @@ mod tests {
         assert_eq!(p.ui.cell_px, 8);
         assert_eq!(p.frame_size(), (1824, 896));
         assert_eq!(p.capacities(), (4000, 25536));
+    }
+
+    #[test]
+    fn custom_ui_profile_renders_the_shipped_114x57_shell_at_2x() {
+        // The shipped app shell composes 114x57 (34 log columns beside the
+        // 80-tile world, 7 panel rows under the 50-tile world). The migration
+        // slice must be able to express that without editing this crate.
+        let shipped = ui_profile_custom((114, 57), 2);
+        assert_eq!(shipped.grid, (228, 114));
+        assert_eq!(shipped.cell_px, 8);
+        assert_eq!(shipped.pixel_size(), (1824, 912));
+        // It is one row taller than the approved design and otherwise identical.
+        let approved_ui = ui_profile(APPROVED_UI_DENSITY);
+        assert_eq!(shipped.grid.0, approved_ui.grid.0);
+        assert_eq!(shipped.grid.1, approved_ui.grid.1 + 2, "one logical row");
+
+        // Both logical grids map cleanly, keep the world viewport invariant and
+        // never overlap it, so neither choice disturbs the tile pass.
+        for logical in [UI_LOGICAL_GRID, (114, 57)] {
+            let p = Profiles::new(world_profile(), ui_profile_custom(logical, 2));
+            assert_eq!(p.pass_order(), &[ProfileKind::World, ProfileKind::Ui]);
+            let v = p.view((1920, 1080), FitPolicy::Letterbox);
+            assert_eq!(v.scale, 1.0, "logical {logical:?} should fit at 1x");
+            let world = v.profile(&p.world);
+            let ui = v.profile(&p.ui);
+            let viewport = world.bounds();
+            assert_eq!((viewport.w, viewport.h), (1280, 800));
+
+            // The log column abuts the world's right edge, the panel its bottom.
+            let log = covering(
+                ui.rect(80 * 2, 0),
+                ui.rect(logical.0 * 2 - 1, logical.1 * 2 - 1),
+            );
+            let hud = covering(
+                ui.rect(0, 50 * 2),
+                ui.rect(logical.0 * 2 - 1, logical.1 * 2 - 1),
+            );
+            assert_eq!(log.x, viewport.right(), "log starts at the world edge");
+            assert_eq!(hud.y, viewport.bottom(), "panel starts at the world edge");
+            assert!(
+                !viewport.overlaps(&log),
+                "log overlaps the world ({logical:?})"
+            );
+            assert!(
+                !viewport.overlaps(&hud),
+                "HUD overlaps the world ({logical:?})"
+            );
+            // ...and the last UI row/column is reachable, not clipped by the frame.
+            assert_eq!(
+                ui.rect(logical.0 * 2 - 1, logical.1 * 2 - 1).right(),
+                ui.bounds().right()
+            );
+            assert_eq!(ui.rect(0, logical.1 * 2 - 1).bottom(), ui.bounds().bottom());
+        }
     }
 
     #[test]
