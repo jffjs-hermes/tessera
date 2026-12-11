@@ -299,6 +299,29 @@ impl FrameView {
         PhysicalRect::new(0, 0, self.surface.0, self.surface.1)
     }
 
+    /// The scaled frame inside the surface, i.e. the content area without the
+    /// letterbox bars. Empty for an empty view.
+    pub fn content_rect(&self) -> PhysicalRect {
+        if self.is_empty() {
+            return PhysicalRect::EMPTY;
+        }
+        PhysicalRect::new(self.origin.0, self.origin.1, self.content.0, self.content.1)
+    }
+
+    /// Whether a physical point lands on the scaled frame. Points in the
+    /// letterbox bars belong to no profile and are rejected here, which is what
+    /// keeps pointer hit testing honest at small or off-ratio windows.
+    pub fn contains(&self, point: (f32, f32)) -> bool {
+        if self.is_empty() || !point.0.is_finite() || !point.1.is_finite() {
+            return false;
+        }
+        let content = self.content_rect();
+        point.0 >= content.x as f32
+            && point.1 >= content.y as f32
+            && point.0 < content.right() as f32
+            && point.1 < content.bottom() as f32
+    }
+
     /// One profile's mapping inside this fit.
     pub fn profile(&self, geometry: &ProfileGeometry) -> ProfileView {
         ProfileView {
@@ -313,6 +336,33 @@ impl Profiles {
     /// `view.profile(&self.ui)` then map cells to physical rectangles.
     pub fn view(&self, surface: (u32, u32), policy: FitPolicy) -> FrameView {
         FrameView::fit(self.frame_size(), surface, policy)
+    }
+
+    /// Which profile a physical point belongs to, for pointer hit testing.
+    ///
+    /// Profiles are consulted in draw order: the world grid first, then the UI
+    /// grid. The shipped layout places the log column and HUD panel outside the
+    /// world grid, so panel points fall through to the UI and map points resolve
+    /// to their tile. The UI grid spans the whole frame (that is what lets
+    /// dialogs and targeting previews draw over world cells), so a caller that
+    /// routes input to an overlay asks [`ProfileView::cell_at`] for the UI
+    /// profile directly instead of relying on this precedence.
+    ///
+    /// Points in the letterbox bars or past both grids resolve to `None`.
+    pub fn hit(&self, view: &FrameView, point: (f32, f32)) -> Option<(ProfileKind, (u32, u32))> {
+        for kind in [ProfileKind::World, ProfileKind::Ui] {
+            let geometry = match kind {
+                ProfileKind::Ui => self.ui,
+                ProfileKind::World => self.world,
+            };
+            if geometry.is_empty() {
+                continue;
+            }
+            if let Some(cell) = view.profile(&geometry).cell_at(point) {
+                return Some((kind, cell));
+            }
+        }
+        None
     }
 }
 
@@ -394,6 +444,64 @@ impl ProfileView {
             visible_axis(ox, cell, self.frame.surface.0, self.geometry.grid.0),
             visible_axis(oy, cell, self.frame.surface.1, self.geometry.grid.1),
         )
+    }
+
+    /// Whether a physical point lands on one of this profile's cells. Points in
+    /// the letterbox bars, past the grid, or on an empty frame are rejected.
+    pub fn contains(&self, point: (f32, f32)) -> bool {
+        self.cell_at(point).is_some()
+    }
+
+    /// The inverse of [`Self::rect`]: the cell under a physical point.
+    ///
+    /// Returns `None` for points in the letterbox bars, outside this profile's
+    /// own grid, and for empty (zero-sized) frames. A cell's own rectangle
+    /// always maps back to that cell, fractional-scale edges included.
+    pub fn cell_at(&self, point: (f32, f32)) -> Option<(u32, u32)> {
+        if self.frame.is_empty() || !self.frame.contains(point) {
+            return None;
+        }
+        Some((self.cell_axis(point.0, 0)?, self.cell_axis(point.1, 1)?))
+    }
+
+    /// One axis of [`Self::cell_at`]: the cell whose rounded physical span
+    /// contains `p`. The index comes from the unrounded design coordinate and is
+    /// then nudged to agree with the forward-rounded edges, so `rect` and
+    /// `cell_at` never disagree by a pixel at a cell boundary.
+    fn cell_axis(&self, p: f32, axis: usize) -> Option<u32> {
+        let cells = if axis == 0 {
+            self.geometry.grid.0
+        } else {
+            self.geometry.grid.1
+        };
+        let origin = if axis == 0 {
+            self.origin().0
+        } else {
+            self.origin().1
+        };
+        let scaled = self.frame.scale * self.geometry.cell_px as f32;
+        if cells == 0 || scaled <= 0.0 {
+            return None;
+        }
+        let edge = |index: u32| origin + scale_px(index, scaled);
+        let rel = p - origin as f32;
+        if rel < 0.0 {
+            return None;
+        }
+        let mut index = (rel / scaled).floor() as u32;
+        if index >= cells {
+            index = cells - 1;
+        }
+        while index + 1 < cells && (edge(index + 1) as f32) <= p {
+            index += 1;
+        }
+        while index > 0 && (edge(index) as f32) > p {
+            index -= 1;
+        }
+        if (edge(index) as f32) > p || (edge(index + 1) as f32) <= p {
+            return None;
+        }
+        Some(index)
     }
 }
 
@@ -679,5 +787,122 @@ mod tests {
             assert_eq!(ui.rect(x, 0).right(), ui.rect(x + 1, 0).x, "gap at {x}");
         }
         assert_eq!(ui.bounds().right(), v.origin.0 + v.content.0);
+    }
+
+    #[test]
+    fn a_cell_rectangle_maps_back_to_its_cell() {
+        // The inverse of `rect`: the center and the top-left edge of every
+        // sampled cell resolve to that same cell, at integer upscale, 1x and
+        // fractional downscale alike.
+        let p = approved();
+        for surface in [(1824, 912), (1000, 500), (3648, 1824)] {
+            let v = p.view(surface, FitPolicy::Letterbox);
+            for geometry in [p.world, p.ui] {
+                let view = v.profile(&geometry);
+                for y in (0..geometry.grid.1).step_by(3) {
+                    for x in (0..geometry.grid.0).step_by(5) {
+                        let r = view.rect(x, y);
+                        let (cx, cy) = r.center();
+                        assert_eq!(
+                            view.cell_at((cx, cy)),
+                            Some((x, y)),
+                            "center of ({x},{y}) at {surface:?}"
+                        );
+                        assert_eq!(
+                            view.cell_at((r.x as f32, r.y as f32)),
+                            Some((x, y)),
+                            "top-left edge of ({x},{y}) at {surface:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_mapping_rejects_letterbox_and_out_of_bounds_points() {
+        let p = approved();
+        // 1200x700 is smaller than the 1824x912 frame: fractional scale with a
+        // 55px letterbox band top and bottom.
+        let v = p.view((1200, 700), FitPolicy::Letterbox);
+        let content = v.content_rect();
+        assert_eq!((content.y, content.h), (55, 589));
+
+        let ui = v.profile(&p.ui);
+        let world = v.profile(&p.world);
+        for y in [0.0, 10.0, 54.0, 644.0, 699.0] {
+            assert_eq!(
+                ui.cell_at((600.0, y)),
+                None,
+                "letterbox row {y} is not a profile pixel"
+            );
+            assert_eq!(world.cell_at((600.0, y)), None, "letterbox row {y}");
+        }
+        assert!(!v.contains((600.0, 10.0)));
+        assert!(v.contains((600.0, 55.0)));
+        // The last content pixel is still on the frame; the first one past it
+        // and the pixel after the content end are not.
+        assert!(ui.contains((600.0, 55.0)));
+        assert!(!ui.contains((600.0, 644.0)));
+        assert!(!ui.contains((1200.0, 300.0)));
+
+        // Points past a grid's own extent are rejected even inside the frame.
+        // The log column starts at x = 80 tiles = 160 UI cells, so the world
+        // profile ends before it and the UI profile covers it.
+        let frame_size = p.frame_size();
+        let at_1x = p.view(frame_size, FitPolicy::Letterbox);
+        assert_eq!(at_1x.scale, 1.0);
+        let world_1x = at_1x.profile(&p.world);
+        let ui_1x = at_1x.profile(&p.ui);
+        assert_eq!(world_1x.cell_at((1300.0, 100.0)), None, "log is not world");
+        assert_eq!(ui_1x.cell_at((1300.0, 100.0)), Some((162, 12)));
+        assert_eq!(ui_1x.cell_at((0.0, 850.0)), Some((0, 106)), "HUD row");
+        assert_eq!(world_1x.cell_at((0.0, 850.0)), None, "HUD is not world");
+        // Non-finite input never panics or hits a cell.
+        assert_eq!(ui_1x.cell_at((f32::NAN, 10.0)), None);
+        assert_eq!(ui_1x.cell_at((f32::INFINITY, 10.0)), None);
+        assert_eq!(ui_1x.cell_at((-1.0, 10.0)), None);
+    }
+
+    #[test]
+    fn inverse_mapping_is_inert_on_a_zero_sized_surface() {
+        let p = approved();
+        for surface in [(0, 0), (0, 700), (1200, 0)] {
+            let v = p.view(surface, FitPolicy::Letterbox);
+            assert!(v.is_empty());
+            assert!(!v.contains((0.0, 0.0)));
+            assert_eq!(v.content_rect(), PhysicalRect::EMPTY);
+            assert_eq!(v.profile(&p.world).cell_at((0.0, 0.0)), None);
+            assert_eq!(v.profile(&p.ui).cell_at((0.0, 0.0)), None);
+            assert_eq!(p.hit(&v, (0.0, 0.0)), None);
+        }
+    }
+
+    #[test]
+    fn hit_test_picks_the_drawn_profile_for_each_region() {
+        let p = approved();
+        let v = p.view(p.frame_size(), FitPolicy::Letterbox);
+        assert_eq!(
+            p.hit(&v, (100.0, 100.0)),
+            Some((ProfileKind::World, (6, 6)))
+        );
+        assert_eq!(
+            p.hit(&v, (1300.0, 100.0)),
+            Some((ProfileKind::Ui, (162, 12)))
+        );
+        assert_eq!(
+            p.hit(&v, (100.0, 850.0)),
+            Some((ProfileKind::Ui, (12, 106)))
+        );
+        // Letterbox bars belong to no profile.
+        let letterboxed = p.view((1200, 700), FitPolicy::Letterbox);
+        assert_eq!(p.hit(&letterboxed, (600.0, 10.0)), None);
+        // A single-profile set has no UI to hit.
+        let single = Profiles::single((114, 57), 8);
+        let single_view = single.view((1920, 1080), FitPolicy::LegacyFit);
+        assert_eq!(
+            single.hit(&single_view, (10.0, 10.0)),
+            Some((ProfileKind::World, (0, 0)))
+        );
     }
 }

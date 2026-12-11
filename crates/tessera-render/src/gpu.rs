@@ -336,6 +336,24 @@ impl Renderer {
         self.frame.profile(&self.geometry(kind))
     }
 
+    /// The current surface size in physical pixels.
+    pub fn surface_size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
+    /// The cell under a physical point in one profile's grid, using the same
+    /// transform the shader draws with. `None` outside that profile, in the
+    /// letterbox bars, or on a zero-sized surface.
+    pub fn cell_at(&self, kind: ProfileKind, point: (f32, f32)) -> Option<(u32, u32)> {
+        self.profile_view(kind).cell_at(point)
+    }
+
+    /// Which profile's cell a physical point lands on: the world grid first,
+    /// then the UI grid (see [`Profiles::hit`]).
+    pub fn hit(&self, point: (f32, f32)) -> Option<(ProfileKind, (u32, u32))> {
+        self.profiles.hit(&self.frame, point)
+    }
+
     /// Instance capacity of one profile's layer, in cells.
     pub fn capacity(&self, kind: ProfileKind) -> usize {
         self.layers[kind.index()].inst_capacity

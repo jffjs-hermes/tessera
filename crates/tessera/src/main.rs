@@ -900,6 +900,17 @@ impl ApplicationHandler<UserEvent> for App {
                     r.resize(s.width, s.height);
                 }
             }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                // The renderer works in physical pixels, so a density change is
+                // a new physical surface size: re-fit both profiles through the
+                // same path a resize takes. `resize` no-ops on a zero-sized
+                // (minimized) surface, which keeps the last good transform.
+                if let (Some(r), Some(w)) = (&mut self.renderer, self.window.as_deref()) {
+                    let size = w.inner_size();
+                    r.resize(size.width, size.height);
+                    w.request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // If egui consumed this key, it belongs to the devtools UI —
                 // do not route it to the game at all.
