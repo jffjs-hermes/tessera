@@ -113,8 +113,16 @@ second one reaches the UI:
 - `Sim::player_messages()` (the `PlayerLog` in `crates/tessera/src/player_log.rs`)
   — a typed `Vec<PlayerMessage>` of `{ kind: MessageKind, text, actor, target }`
   entries. `player_projection::project_action` appends at most one entry per
-  resolved player action, from typed event data and with names resolved at
-  append time.
+  resolved action, from typed event data and with names resolved at append
+  time.
+
+The projection's source is the **resolved resolution**, not the turn's
+scheduled-action label. `player_projection::project_resolution` reads the
+captured subevents (`Hit`/`Missed`/`Blocked`, `Ability`, the telegraph phases)
+and speaks for the action they describe, so a turn whose scheduled action is a
+move or a wait still reaches the column when a scripted turn hook resolved
+combat at that same dispatch boundary. Nothing is inferred from `Wait` and no
+raw line is parsed to recover it.
 
 The UI is a pure reader of the second stream: `ui::snapshot::build` copies the
 newest `LOG_TAIL` (32) messages into `UiSnapshot.log_tail: Vec<LogEntry>`, and
@@ -145,7 +153,7 @@ flowchart TD
     end
 
     subgraph proj["crates/tessera/src/player_projection.rs"]
-        Project["project_action(name, action, events, ...)<br/>visible-and-relevant only, one entry per action"]
+        Project["project_action(name, action, events, ...) / project_resolution(events, ...)<br/>captured resolution, visible-and-relevant only, one entry per action"]
         Append["PlayerLog::push(PlayerMessage {<br/>kind: MessageKind, text, actor: ActorRef, target: ActorRef })"]
     end
 

@@ -1736,9 +1736,15 @@ impl Sim {
         std::mem::take(&mut *guard)
     }
 
-    /// Render one resolved action into the player channel: at most one message,
+    /// Render one resolved turn into the player channel: at most one message,
     /// built from the action's typed subevents. The raw log, the clocks and the
     /// RNG streams are untouched — only the player channel grows.
+    ///
+    /// The message's source is the *captured resolution*, not the action label:
+    /// a turn whose scheduled action is a move, a wait or a bookkeeping step can
+    /// still have resolved a scripted attack or ability at this same boundary
+    /// (the scripted turn hook runs here), so a labelled combat action reads the
+    /// action and anything else reads the events the boundary drained.
     fn project_player_action(
         &mut self,
         actor: Entity,
