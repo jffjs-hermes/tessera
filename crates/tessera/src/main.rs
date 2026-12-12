@@ -13,6 +13,10 @@
 //! mutates sim state; the redraw on hot reload is unchanged.
 
 mod devtools;
+// The binary carries the player channel but does not project into it yet, so
+// its typed surface reads as unused here; the library and test targets use it.
+#[allow(dead_code)]
+mod player_log;
 mod scripting;
 mod sim;
 mod ui;

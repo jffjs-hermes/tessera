@@ -145,6 +145,11 @@ pub struct Sim {
     /// Last facing direction (dx, dy), for the E=Zap scripted action.
     facing: (i32, i32),
     pub log: Vec<String>,
+    /// The player-facing message channel: the typed, ordered projection of the
+    /// same events this sim logs raw. It is a *separate* collection, so
+    /// appending to it never moves a raw line — see [`crate::player_log`]. Empty
+    /// until a projection populates it; never saved.
+    player_log: crate::player_log::PlayerLog,
     /// Shared sink for the deterministic native event lines dispatched during
     /// a turn (`UseAbility`, `TakeDamage`, `ApplyStatus` — the headless
     /// event-log mapping). The LATE observers push here; the turn loop drains
@@ -1447,6 +1452,7 @@ impl Sim {
             enemy,
             facing: (1, 0),
             log: Vec::new(),
+            player_log: crate::player_log::PlayerLog::new(),
             event_lines,
             player_turns: 0,
             enemy_turns: 0,
@@ -1679,6 +1685,34 @@ impl Sim {
         &self.log
     }
 
+    // ---- the player-facing channel ------------------------------------
+    //
+    // A second, independent ordered stream: the same events rendered for the
+    // player, typed rather than stringly. It is empty for every simulation
+    // until a projection appends to it, and appending never touches the raw
+    // log above — no reordering, no rewriting, no extra line. The seam is
+    // deliberately two calls deep (`push` / `messages`), so the raw consumers
+    // and the player projection cannot accidentally share a buffer.
+
+    /// The whole player-message channel, oldest first. Empty for a simulation
+    /// no projection has populated (every simulation today).
+    pub fn player_log(&self) -> &crate::player_log::PlayerLog {
+        &self.player_log
+    }
+
+    /// The player messages in causal (append) order.
+    pub fn player_messages(&self) -> &[crate::player_log::PlayerMessage] {
+        self.player_log.messages()
+    }
+
+    /// Append one player message and return the index it was stored at. This
+    /// writes the player channel *only*: the raw log, its lines, their order,
+    /// the clocks, the scheduler and the RNG streams are all untouched, so a
+    /// replay of this sim is unchanged by what a projection says to the player.
+    pub fn push_player_message(&mut self, message: crate::player_log::PlayerMessage) -> usize {
+        self.player_log.push(message)
+    }
+
     /// The player's current `Health.hp` (0 if absent), for the smoke test.
     #[allow(dead_code)] // used by the integration smoke test (crates/tessera/tests)
     pub fn player_health(&self) -> i32 {
@@ -1898,6 +1932,10 @@ impl Sim {
             enemy,
             facing: data.facing,
             log: Vec::new(),
+            // A loaded world starts with an empty player channel: the stream is
+            // presentation state rebuilt from events, so it is not part of the
+            // save and never was.
+            player_log: crate::player_log::PlayerLog::new(),
             event_lines,
             player_turns: data.player_turns,
             enemy_turns: 0,
@@ -3501,6 +3539,7 @@ fn install_base_combat(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player_log::{ActorRef, MessageKind, PlayerMessage};
     use tessera_core::events::{Health, PART_HEALTH, PART_POSITION, Position};
     use tessera_core::turns::TURN_THRESHOLD;
     use tessera_core::zone::Zone;
@@ -3570,6 +3609,140 @@ mod tests {
         sim.submit_action(PlayerAction::Wait).unwrap();
         assert_eq!(sim.position(), (1, 1));
         assert!(sim.log[0].contains("Wait"), "{}", sim.log[0]);
+    }
+
+    // ---- the dual-stream boundary: raw log vs player channel -----------
+
+    /// Run a short scripted prefix that exercises both a handled move and a
+    /// cancelled one, so the raw transcript has more than one line shape.
+    fn run_prefix(sim: &mut Sim) {
+        for action in [
+            PlayerAction::Move { dx: 1, dy: 0 },
+            PlayerAction::Move { dx: 1, dy: 0 },
+            PlayerAction::Wait,
+            PlayerAction::Move { dx: -1, dy: 0 },
+        ] {
+            sim.submit_action(action).unwrap();
+        }
+    }
+
+    #[test]
+    fn player_channel_starts_empty_and_stays_empty_without_a_projection() {
+        let mut sim = fixture();
+        assert!(sim.player_log().is_empty());
+        assert!(sim.player_messages().is_empty());
+        run_prefix(&mut sim);
+        assert!(!sim.log().is_empty(), "the raw stream still records turns");
+        assert!(
+            sim.player_messages().is_empty(),
+            "nothing projects into the channel yet, so it stays empty"
+        );
+    }
+
+    #[test]
+    fn appending_player_messages_never_changes_the_raw_stream() {
+        // Two identical worlds: one is told what happened, one is not. Every
+        // raw line — text, count and order — must stay identical, and the
+        // clocks with it (an extra RNG draw or state write would diverge the
+        // combat rolls and the scheduler).
+        let mut control = fixture();
+        let mut projected = fixture();
+        let player = projected.player_entity();
+        let script = [
+            PlayerAction::Move { dx: 1, dy: 0 },
+            PlayerAction::Move { dx: 1, dy: 0 },
+            PlayerAction::Wait,
+            PlayerAction::Move { dx: -1, dy: 0 },
+        ];
+        for (step, action) in script.into_iter().enumerate() {
+            control.submit_action(action).unwrap();
+            projected.submit_action(action).unwrap();
+            let index = projected.push_player_message(
+                PlayerMessage::new(MessageKind::Movement, format!("step {step}"))
+                    .with_actor(ActorRef::from_entity(player, "You")),
+            );
+            assert_eq!(index, step, "append order is deterministic");
+        }
+        assert_eq!(
+            control.log(),
+            projected.log(),
+            "the raw diagnostics and their order are unchanged by the channel"
+        );
+        assert_eq!(
+            control.player_turns_public(),
+            projected.player_turns_public()
+        );
+        assert_eq!(control.ticks(), projected.ticks());
+        assert_eq!(control.position(), projected.position());
+        assert_eq!(projected.player_messages().len(), script.len());
+        assert!(
+            projected.log()[0].starts_with("EVENT Move tick="),
+            "the turn line format is unchanged: {}",
+            projected.log()[0]
+        );
+    }
+
+    #[test]
+    fn a_recorded_turn_line_is_byte_identical_after_appends() {
+        let mut sim = fixture();
+        sim.submit_action(PlayerAction::Wait).unwrap();
+        let raw_before: Vec<String> = sim.log().to_vec();
+        assert_eq!(raw_before.len(), 1);
+        assert!(
+            raw_before[0].starts_with("EVENT Wait tick="),
+            "{}",
+            raw_before[0]
+        );
+        for kind in [MessageKind::Combat, MessageKind::Status] {
+            sim.push_player_message(PlayerMessage::new(kind, "already shown"));
+        }
+        assert_eq!(sim.log(), raw_before, "no raw line was rewritten");
+        assert_eq!(sim.player_messages().len(), 2);
+        assert!(sim.log()[0].contains("tick="), "{}", sim.log()[0]);
+    }
+
+    #[test]
+    fn appended_messages_keep_categories_names_and_order() {
+        let mut sim = fixture();
+        let player = sim.player_entity();
+        sim.push_player_message(
+            PlayerMessage::new(MessageKind::Combat, "You hit the goblin for 4.")
+                .with_actor(ActorRef::from_entity(player, "You"))
+                .with_target(ActorRef::unnamed(99)),
+        );
+        sim.push_player_message(PlayerMessage::new(MessageKind::System, "  "));
+        let messages = sim.player_messages();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].kind, MessageKind::Combat);
+        assert_eq!(messages[0].actor.as_ref().unwrap().display_name(), "You");
+        assert_eq!(
+            messages[0].target.as_ref().unwrap().display_name(),
+            crate::player_log::UNNAMED_ACTOR,
+            "an unknown name renders the fallback, never a bare id"
+        );
+        assert_eq!(messages[1].kind, MessageKind::System);
+        assert!(messages[1].is_text_blank(), "blank text is kept as written");
+        assert!(messages[1].actor.is_none());
+    }
+
+    #[test]
+    fn the_player_channel_is_not_saved() {
+        let hooks = roundtrip_hooks();
+        let (mut sim, _p, _g) = populated_sim(5);
+        sim.submit_action(PlayerAction::Wait).unwrap();
+        sim.push_player_message(PlayerMessage::new(MessageKind::Combat, "You are hit."));
+        assert_eq!(sim.player_messages().len(), 1);
+        let data = sim.save(&hooks).expect("save");
+        let loaded = Sim::load(data, demo_zone(20, 10), &hooks, None).expect("load");
+        assert!(
+            loaded.player_messages().is_empty(),
+            "the UI-facing channel is rebuilt from events, never persisted"
+        );
+        assert!(loaded.player_log().is_empty());
+        assert!(
+            loaded.log().is_empty(),
+            "the raw log also starts empty on load, exactly as before"
+        );
     }
 
     #[test]

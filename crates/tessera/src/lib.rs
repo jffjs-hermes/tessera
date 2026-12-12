@@ -8,12 +8,14 @@
 
 pub mod devtools;
 pub mod mods;
+pub mod player_log;
 pub mod scripting;
 pub mod sim;
 pub mod sim_run;
 pub mod ui;
 
 pub use mods::{Overlay, apply_mod_patches, discover_sources};
+pub use player_log::{ActorRef, MessageKind, PlayerLog, PlayerMessage};
 pub use scripting::ScriptBridge;
 pub use sim::{
     PlayerAction, RenderTarget, Sim, build_cells, build_cells_at, build_visible_cells_at,
