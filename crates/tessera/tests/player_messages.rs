@@ -140,7 +140,7 @@ fn a_melee_attack_is_one_concise_player_entry() {
         "Goblin"
     );
     assert!(
-        messages[0].text.starts_with("Knight attacks Goblin — "),
+        messages[0].text.starts_with("Knight attacks Goblin - "),
         "{:?}",
         messages[0].text
     );
@@ -199,7 +199,7 @@ fn shield_bash_is_one_entry_with_damage_and_status() {
     assert!(
         messages[0]
             .text
-            .starts_with("Knight uses Shield Bash on Goblin — "),
+            .starts_with("Knight uses Shield Bash on Goblin - "),
         "{:?}",
         messages[0].text
     );
@@ -290,7 +290,7 @@ fn repeated_identical_attacks_stay_distinct_and_deterministic() {
     assert_eq!(player_a.len(), 2, "two attacks, two entries: {player_a:?}");
     for entry in &player_a {
         assert!(
-            entry.starts_with("Knight attacks Goblin — "),
+            entry.starts_with("Knight attacks Goblin - "),
             "each attack is its own entry: {entry:?}"
         );
     }
@@ -322,7 +322,7 @@ fn an_enemy_attack_on_the_player_is_shown_and_named() {
         })
         .unwrap_or_else(|| panic!("expected the goblin's attack: {:?}", texts(&sim)));
     assert!(
-        goblin_entry.text.starts_with("Goblin attacks Knight — "),
+        goblin_entry.text.starts_with("Goblin attacks Knight - "),
         "{:?}",
         goblin_entry.text
     );
@@ -384,7 +384,7 @@ fn a_scripted_turn_hook_attack_is_exactly_one_entry_per_resolution() {
     );
     for entry in &combat {
         assert!(
-            entry.text.starts_with("Goblin attacks Knight — "),
+            entry.text.starts_with("Goblin attacks Knight - "),
             "attacker, target and outcome ride in one sentence: {:?}",
             entry.text
         );
@@ -510,7 +510,7 @@ fn the_projection_never_changes_the_raw_stream_or_health() {
     assert!(
         texts(&sim)
             .iter()
-            .all(|t| t == "Goblin attacks Knight — missed."),
+            .all(|t| t == "Goblin attacks Knight - missed."),
         "the seeded rolls are unchanged, so every entry is the same miss: {:?}",
         texts(&sim)
     );
