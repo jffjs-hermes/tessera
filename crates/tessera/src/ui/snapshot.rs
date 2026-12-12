@@ -24,10 +24,45 @@ use tessera_core::stats::{DerivedStat, Level, PART_LEVEL};
 use tessera_core::turns::TURN_THRESHOLD;
 use tessera_core::world::World;
 
+use crate::player_log::{MessageKind, PlayerMessage};
 use crate::sim::Sim;
 
-/// How many raw log lines the snapshot carries; the shell wraps what it needs.
+/// How many player-channel entries the snapshot carries; the shell wraps what
+/// it needs.
 pub const LOG_TAIL: usize = 32;
+
+/// One row-entry of the player-facing message log: the message's own category
+/// plus the sentence a player reads.
+///
+/// The entry is typed, not a scraped string. It comes from
+/// [`crate::player_log::PlayerMessage`], which the simulation's projection
+/// appends beside — never inside — the raw diagnostic log, so the gameplay
+/// column can change without moving a replay line. The raw `EVENT`/`CMD`/
+/// `SCRIPT` lines stay on [`crate::sim::Sim::log`] for the dev console, the
+/// headless transcript and the golden files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogEntry {
+    /// What the message is about (combat, ability, system, ...).
+    pub kind: MessageKind,
+    /// The rendered sentence, exactly as the player channel wrote it.
+    pub text: String,
+}
+
+impl LogEntry {
+    /// An entry with an explicit category.
+    pub fn new(kind: MessageKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+        }
+    }
+}
+
+impl From<&crate::player_log::PlayerMessage> for LogEntry {
+    fn from(message: &crate::player_log::PlayerMessage) -> Self {
+        Self::new(message.kind, message.text.clone())
+    }
+}
 
 /// The player's projected state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -121,8 +156,15 @@ pub struct UiSnapshot {
     pub player: PlayerView,
     pub statuses: Vec<StatusChip>,
     pub abilities: Vec<AbilitySlot>,
-    /// The tail of the simulation log, oldest first.
-    pub log_tail: Vec<String>,
+    /// The tail of the **player** message channel, oldest first.
+    ///
+    /// Never the raw diagnostic log: routine movement/wait/recompute chatter and
+    /// off-screen events are not in the channel at all, because the simulation's
+    /// projection never writes a message for them. The shell wraps these
+    /// entries; the raw `EVENT`/`CMD`/`SCRIPT` lines stay on
+    /// [`crate::sim::Sim::log`] for the dev console, headless transcripts and
+    /// replay goldens.
+    pub log_tail: Vec<LogEntry>,
     /// The scheduler's game-time clock.
     pub clock: u64,
     /// The player-turn clock (one tick per submitted action).
@@ -162,13 +204,11 @@ pub fn build(sim: &Sim, world: &World) -> UiSnapshot {
         player_view.derived("speed"),
     );
 
-    let log = sim.log();
-    let start = log.len().saturating_sub(LOG_TAIL);
     UiSnapshot {
         player: player_view,
         statuses,
         abilities,
-        log_tail: log[start..].to_vec(),
+        log_tail: player_log_tail(sim.player_messages()),
         clock: sim.ticks(),
         player_turns: sim.player_turns_public(),
         windup: sim
@@ -178,6 +218,23 @@ pub fn build(sim: &Sim, world: &World) -> UiSnapshot {
                 remaining: (started_at + duration) as i64 - now,
             }),
     }
+}
+
+/// The player-facing tail the gameplay column draws: the newest [`LOG_TAIL`]
+/// messages of the projection, oldest first, with blank sentences dropped.
+///
+/// This reads the player channel only — never [`crate::sim::Sim::log`] — and
+/// applies no text filtering: a message is absent because the projection never
+/// wrote it (an off-screen event, a routine move), not because the UI matched a
+/// string prefix. A blank sentence is a rendering decision, so the consumer
+/// drops it here rather than letting it take a row.
+fn player_log_tail(messages: &[PlayerMessage]) -> Vec<LogEntry> {
+    let start = messages.len().saturating_sub(LOG_TAIL);
+    messages[start..]
+        .iter()
+        .filter(|message| !message.is_text_blank())
+        .map(|message| LogEntry::new(message.kind, message.text.clone()))
+        .collect()
 }
 
 /// Project one entity's readable state under the broker read lock. Pure: reads

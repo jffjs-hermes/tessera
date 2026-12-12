@@ -4,13 +4,14 @@
 //! Everything here runs without a window. The sim is the shipped demo pack
 //! (player + goblin, scripts loaded), so the assertions are about the real read
 //! seams — HP and the derived stats from their parts, status chips from the
-//! status store, the event-log tail, the player-turn clock — and about the
-//! frame the desktop build actually draws, including where entities land.
+//! status store, the player-message log tail, the player-turn clock — and about
+//! the frame the desktop build actually draws, including where entities land.
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use hecs::Entity;
+use tessera::MessageKind;
 use tessera::scripting::ScriptBridge;
 use tessera::sim::{PlayerAction, Sim, build_cells_at};
 use tessera::ui::layout::{UI_H, UI_RECT, UI_W, dense};
@@ -92,6 +93,17 @@ fn spawn_actor(world: &World, broker: &mut EntityBroker, bp: &str, x: i32, y: i3
 /// The shipped pack with a player at (1,1) and a goblin at (3,1), the same
 /// layout the other draw tests use.
 fn harness() -> Harness {
+    build_harness(true)
+}
+
+/// The same layout, but the goblin is not the scheduled hostile anchor, so each
+/// submitted action resolves alone and the player channel holds exactly what
+/// that action produced.
+fn quiet_harness() -> Harness {
+    build_harness(false)
+}
+
+fn build_harness(hostile: bool) -> Harness {
     let vfs = DirVfs::new(PathBuf::from(DATA));
     let broker: Arc<RwLock<EntityBroker>> = Arc::new(RwLock::new(EntityBroker::new()));
     let bridge = ScriptBridge::new(broker.clone());
@@ -115,7 +127,7 @@ fn harness() -> Harness {
         Some(bridge),
         demo_zone(layout::WORLD_W as usize, layout::WORLD_H as usize),
         player,
-        Some(goblin),
+        if hostile { Some(goblin) } else { None },
     );
     let tiles = TileRegistry::load(&vfs).expect("load tiles");
     let mut chars = tiles.glyph_chars();
@@ -212,18 +224,196 @@ fn sim_hp(h: &Harness) -> i32 {
 }
 
 #[test]
-fn the_snapshot_tracks_the_log_tail_and_the_turn_clock() {
-    let mut h = harness();
+fn the_snapshot_tracks_the_player_log_tail_and_the_turn_clock() {
+    let mut h = quiet_harness();
     h.sim.submit_action(PlayerAction::Wait).expect("wait");
     let snap = snapshot::build(&h.sim, &h.world);
     assert_eq!(snap.player_turns, 1);
-    assert!(!snap.log_tail.is_empty(), "an action writes log lines");
-    assert!(snap.log_tail.len() <= snapshot::LOG_TAIL);
-    // The tail is exactly the end of the live log, oldest first.
-    let log = h.sim.log();
-    let tail = &log[log.len() - snap.log_tail.len()..];
-    assert_eq!(snap.log_tail, tail.to_vec());
+    // A wait writes raw diagnostic lines but nothing a player should read: the
+    // gameplay column is the player channel, not `Sim::log()`.
+    assert!(
+        !h.sim.log().is_empty(),
+        "the raw log keeps its lines for the console and replays"
+    );
+    assert!(
+        snap.log_tail.is_empty(),
+        "routine chatter stays out of the gameplay log: {:?}",
+        snap.log_tail
+    );
     assert_eq!(snap.clock, h.sim.ticks());
+}
+
+/// The gameplay log is the typed player channel: routine movement and wait
+/// lines stay in the raw log and never reach the column, and no `EVENT`/`CMD`
+/// prefix is filtered — the UI simply reads a different stream.
+#[test]
+fn routine_moves_and_waits_never_touch_the_gameplay_log() {
+    let mut h = quiet_harness();
+    for _ in 0..3 {
+        h.sim
+            .submit_action(PlayerAction::Move { dx: 0, dy: 1 })
+            .expect("step");
+        h.sim.submit_action(PlayerAction::Wait).expect("wait");
+    }
+    let snap = snapshot::build(&h.sim, &h.world);
+    assert!(
+        snap.log_tail.is_empty(),
+        "no movement or wait entry may reach the log: {:?}",
+        snap.log_tail
+    );
+    // The same actions left the raw stream intact and detailed.
+    let raw = h.sim.log();
+    for needle in ["EVENT Move", "EVENT Wait", "EVENT RecomputeDerived"] {
+        assert!(
+            raw.iter().any(|l| l.starts_with(needle)),
+            "raw log must keep the routine {needle:?} line: {raw:?}"
+        );
+    }
+}
+
+/// One melee bump produces exactly one player entry, typed as combat and worded
+/// for a player — the many raw subevents behind it are neither copied into the
+/// column nor duplicated by it.
+#[test]
+fn a_melee_attack_shows_one_combat_entry_beside_the_raw_events() {
+    let mut h = quiet_harness();
+    // Step next to the goblin: the only line this writes is a routine move.
+    h.sim
+        .submit_action(PlayerAction::Move { dx: 1, dy: 0 })
+        .expect("step");
+    let before = snapshot::build(&h.sim, &h.world);
+    assert!(before.log_tail.is_empty(), "{:?}", before.log_tail);
+
+    // Bumping the goblin resolves as an attack.
+    h.sim
+        .submit_action(PlayerAction::Move { dx: 1, dy: 0 })
+        .expect("attack");
+    let snap = snapshot::build(&h.sim, &h.world);
+    assert_eq!(
+        snap.log_tail.len(),
+        1,
+        "one entry per action, no raw subevents: {:?}",
+        snap.log_tail
+    );
+    let entry = &snap.log_tail[0];
+    assert_eq!(entry.kind, MessageKind::Combat);
+    assert!(
+        entry.text.contains("Goblin"),
+        "the entry names the target: {:?}",
+        entry.text
+    );
+    assert!(
+        !entry.text.starts_with("EVENT ") && !entry.text.starts_with("CMD "),
+        "the column shows player prose, not a raw line: {:?}",
+        entry.text
+    );
+    let raw = h.sim.log();
+    assert!(
+        raw.iter().any(|l| l.starts_with("EVENT BeforeHit")),
+        "the raw log keeps the hit-chance step: {raw:?}"
+    );
+    assert!(
+        raw.iter().any(|l| l.starts_with("EVENT TakeDamage")
+            || l.starts_with("EVENT Missed")
+            || l.starts_with("EVENT Blocked")),
+        "the raw log keeps the verdict step: {raw:?}"
+    );
+    assert!(
+        !raw.iter().any(|l| l == &entry.text),
+        "the player sentence is not a raw line, so it cannot be duplicated: {:?}",
+        entry.text
+    );
+}
+
+/// The snapshot carries only the newest window of the player channel, oldest
+/// first, so a long session cannot grow the column's read model.
+#[test]
+fn the_player_log_tail_keeps_the_newest_entries_in_order() {
+    let mut h = quiet_harness();
+    for i in 0..(snapshot::LOG_TAIL + 8) {
+        h.sim.push_player_message(tessera::PlayerMessage::new(
+            MessageKind::Combat,
+            format!("message {i}"),
+        ));
+    }
+    let snap = snapshot::build(&h.sim, &h.world);
+    assert_eq!(snap.log_tail.len(), snapshot::LOG_TAIL);
+    assert_eq!(
+        snap.log_tail[0].text, "message 8",
+        "the oldest entries beyond the bound are dropped"
+    );
+    assert_eq!(snap.log_tail[snapshot::LOG_TAIL - 1].text, "message 39");
+    let texts: Vec<&str> = snap.log_tail.iter().map(|e| e.text.as_str()).collect();
+    for (i, text) in texts.iter().enumerate() {
+        assert_eq!(
+            *text,
+            format!("message {}", i + 8),
+            "the tail stays in causal (append) order"
+        );
+    }
+}
+
+/// A blank player message is a rendering decision, not a row: it never takes a
+/// log line and never shifts the others.
+#[test]
+fn blank_player_messages_never_take_a_log_row() {
+    let mut h = quiet_harness();
+    h.sim
+        .push_player_message(tessera::PlayerMessage::new(MessageKind::System, "   "));
+    h.sim.push_player_message(tessera::PlayerMessage::new(
+        MessageKind::System,
+        "You enter the caves.",
+    ));
+    h.sim
+        .push_player_message(tessera::PlayerMessage::new(MessageKind::System, ""));
+    let snap = snapshot::build(&h.sim, &h.world);
+    assert_eq!(snap.log_tail.len(), 1, "{:?}", snap.log_tail);
+    assert_eq!(snap.log_tail[0].text, "You enter the caves.");
+    assert_eq!(snap.log_tail[0].kind, MessageKind::System);
+}
+
+/// Building the snapshot is a pure read: the raw log is byte-identical before
+/// and after, and two builds of the same state agree exactly.
+#[test]
+fn a_snapshot_read_never_touches_the_raw_log_and_is_deterministic() {
+    let mut h = quiet_harness();
+    h.sim
+        .submit_action(PlayerAction::Move { dx: 1, dy: 0 })
+        .expect("step");
+    h.sim
+        .submit_action(PlayerAction::Move { dx: 1, dy: 0 })
+        .expect("attack");
+    let raw_before = h.sim.log().to_vec();
+
+    let first = snapshot::build(&h.sim, &h.world);
+    let second = snapshot::build(&h.sim, &h.world);
+    assert_eq!(first.log_tail, second.log_tail, "same state, same entries");
+    assert!(!first.log_tail.is_empty(), "the attack left an entry");
+    assert_eq!(
+        h.sim.log(),
+        raw_before.as_slice(),
+        "the UI read must not add, drop or rewrite a raw line"
+    );
+
+    // The composed frame is a pure function of the snapshot too.
+    let render = |snap: &snapshot::UiSnapshot| {
+        let targets = h.sim.renderables();
+        let world = build_cells_at(h.sim.map(), &h.tiles, &h.atlas, &targets, (0, 0));
+        shell::compose(&world, snap, &h.atlas)
+    };
+    let a = render(&first);
+    let b = render(&second);
+    let cell = |c: &Cell| (c.x, c.y, c.glyph, c.fg, c.bg);
+    assert_eq!(
+        a.world.iter().map(cell).collect::<Vec<_>>(),
+        b.world.iter().map(cell).collect::<Vec<_>>(),
+        "world layer is deterministic"
+    );
+    assert_eq!(
+        a.ui.iter().map(cell).collect::<Vec<_>>(),
+        b.ui.iter().map(cell).collect::<Vec<_>>(),
+        "UI layer is deterministic"
+    );
 }
 
 #[test]
@@ -312,7 +502,7 @@ fn the_frame_draws_the_world_entities_inside_the_viewport() {
 
 #[test]
 fn the_hud_and_log_show_live_values() {
-    let mut h = harness();
+    let mut h = quiet_harness();
     h.sim.submit_action(PlayerAction::Wait).expect("wait");
     let frame = compose_frame(&h);
     let hp = sim_hp(&h);
@@ -323,21 +513,42 @@ fn the_hud_and_log_show_live_values() {
     );
     let clock = read_row(&frame, &h.atlas, 86, layout::HUD_ROW, 8);
     assert!(clock.starts_with("turn 1"), "turn clock: {clock:?}");
-    // The log column's last interior row carries the newest event line.
     let inner = layout::LOG_RECT.inner();
-    let log_row = read_text(
-        &frame,
-        &h.atlas,
-        dense(inner.x),
-        dense(inner.y + inner.h - 1),
-        dense(inner.w),
+    let last_row = |frame: &Frame, h: &Harness| {
+        read_text(
+            frame,
+            &h.atlas,
+            dense(inner.x),
+            dense(inner.y + inner.h - 1),
+            dense(inner.w),
+        )
+    };
+    // A wait is routine: the raw log grows, the gameplay column stays quiet.
+    assert_eq!(
+        last_row(&frame, &h).trim(),
+        "",
+        "routine wait chatter must not reach the log"
     );
-    assert!(!log_row.trim().is_empty(), "log tail must be visible");
-    let newest = h.sim.log().last().expect("a log line");
+
+    // Step beside the goblin and bump it: the newest player entry is drawn on
+    // the column's last interior row.
+    h.sim
+        .submit_action(PlayerAction::Move { dx: 1, dy: 0 })
+        .expect("step");
+    h.sim
+        .submit_action(PlayerAction::Move { dx: 1, dy: 0 })
+        .expect("attack");
+    let frame = compose_frame(&h);
+    let newest = snapshot::build(&h.sim, &h.world)
+        .log_tail
+        .last()
+        .expect("the attack left a player entry")
+        .text
+        .clone();
+    let drawn = last_row(&frame, &h);
     assert!(
-        newest.starts_with(log_row.trim())
-            || log_row.trim().starts_with(&newest[..newest.len().min(10)]),
-        "newest line {newest:?} vs drawn {log_row:?}"
+        newest.starts_with(drawn.trim_end()) || drawn.trim_end().starts_with(&newest[..10]),
+        "drawn log row {drawn:?} vs player entry {newest:?}"
     );
 }
 
@@ -420,7 +631,7 @@ fn each_profile_covers_its_own_area_exactly_once() {
 
 /// Compose a frame from hand-written log entries, so the message-log layout can
 /// be asserted without driving the simulation.
-fn compose_log(h: &Harness, entries: Vec<String>) -> Frame {
+fn compose_log(h: &Harness, entries: Vec<snapshot::LogEntry>) -> Frame {
     let snap = snapshot::UiSnapshot {
         log_tail: entries,
         ..snapshot::UiSnapshot::default()
@@ -470,8 +681,14 @@ fn the_log_column_is_wider_but_the_world_viewport_is_unchanged() {
 #[test]
 fn wrapped_log_entries_are_separated_and_never_overlap() {
     let h = harness();
-    let first = "the goblin screams and throws itself at you across the corridor".to_string();
-    let second = "you strike a glancing blow; the goblin staggers but keeps its feet".to_string();
+    let first = snapshot::LogEntry::new(
+        MessageKind::Combat,
+        "the goblin screams and throws itself at you across the corridor",
+    );
+    let second = snapshot::LogEntry::new(
+        MessageKind::Combat,
+        "you strike a glancing blow; the goblin staggers but keeps its feet",
+    );
     let frame = compose_log(&h, vec![first.clone(), second.clone()]);
     let inner = layout::LOG_RECT.inner();
     let width = dense(inner.w);
@@ -547,8 +764,13 @@ fn wrapped_log_entries_are_separated_and_never_overlap() {
 #[test]
 fn the_newest_log_entry_stays_visible_when_the_column_fills_up() {
     let h = harness();
-    let entries: Vec<String> = (0..40)
-        .map(|i| format!("entry-{i:02} alpha bravo charlie delta echo foxtrot"))
+    let entries: Vec<snapshot::LogEntry> = (0..40)
+        .map(|i| {
+            snapshot::LogEntry::new(
+                MessageKind::Combat,
+                format!("entry-{i:02} alpha bravo charlie delta echo foxtrot"),
+            )
+        })
         .collect();
     let frame = compose_log(&h, entries.clone());
     let inner = layout::LOG_RECT.inner();
