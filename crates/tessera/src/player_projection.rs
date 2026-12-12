@@ -34,6 +34,12 @@ use tessera_core::turns::TurnAction;
 
 use crate::player_log::{ActorRef, MessageKind, PlayerMessage};
 
+/// The separator between an actor clause and its outcome in every
+/// player-visible template. It is printable ASCII: the UI atlas carries no
+/// typographic dash glyph, so an unsupported rune would draw as the unknown
+/// square. One constant keeps every message consistent.
+const MESSAGE_SEPARATOR: &str = " - ";
+
 /// One typed record of an event the current action dispatched.
 ///
 /// Each variant carries only what its wording needs plus the participants'
@@ -454,7 +460,7 @@ fn project_attack(
         segments.push(format!("{defender_name} is defeated"));
     }
     let text = format!(
-        "{actor_name} attacks {defender_name} — {}",
+        "{actor_name} attacks {defender_name}{MESSAGE_SEPARATOR}{}",
         sentence(&segments)
     );
     Some(
@@ -519,7 +525,7 @@ fn project_ability(
         } else {
             reason.clone()
         };
-        let text = format!("{actor_name}'s {ability_name} is {verb} — {detail}.");
+        let text = format!("{actor_name}'s {ability_name} is {verb}{MESSAGE_SEPARATOR}{detail}.");
         return Some(
             PlayerMessage::new(MessageKind::Ability, text).with_actor(actor_ref(names, actor)),
         );
@@ -586,7 +592,7 @@ fn project_ability(
         let _ = charged;
     }
     let text = format!(
-        "{actor_name} {verb} {ability_name}{on_target} — {}",
+        "{actor_name} {verb} {ability_name}{on_target}{MESSAGE_SEPARATOR}{}",
         sentence(&segments)
     );
     Some(
@@ -660,6 +666,7 @@ fn outcome_mut(outcomes: &mut Vec<TargetOutcome>, target: Entity) -> &mut Target
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use tessera_render::atlas::Atlas;
 
     /// The pre-`ActionContext` call shape, so each case reads as one call.
     #[allow(clippy::too_many_arguments)]
@@ -806,7 +813,7 @@ mod tests {
         )
         .expect("a visible attack projects");
         assert_eq!(msg.kind, MessageKind::Combat);
-        assert_eq!(msg.text, "Knight attacks Goblin — 4 slash damage.");
+        assert_eq!(msg.text, "Knight attacks Goblin - 4 slash damage.");
         assert_eq!(msg.actor.unwrap().display_name(), "Knight");
         assert_eq!(msg.target.unwrap().display_name(), "Goblin");
     }
@@ -843,7 +850,7 @@ mod tests {
         .expect("projected");
         assert_eq!(
             msg.text,
-            "Knight attacks Goblin — 7 slash damage; Staggered; Goblin is defeated."
+            "Knight attacks Goblin - 7 slash damage; Staggered; Goblin is defeated."
         );
         assert_eq!(
             msg.text.matches("Goblin").count(),
@@ -865,7 +872,7 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(miss.text, "Knight attacks Goblin — missed.");
+        assert_eq!(miss.text, "Knight attacks Goblin - missed.");
 
         let block = project(
             TurnAction::Attack(entity(GOBLIN)),
@@ -878,7 +885,7 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(block.text, "Knight attacks Goblin — blocked.");
+        assert_eq!(block.text, "Knight attacks Goblin - blocked.");
 
         let zero = project(
             TurnAction::Attack(entity(GOBLIN)),
@@ -899,14 +906,14 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(zero.text, "Knight attacks Goblin — 0 slash damage.");
+        assert_eq!(zero.text, "Knight attacks Goblin - 0 slash damage.");
     }
 
     #[test]
     fn a_failed_action_uses_generic_wording() {
         let msg = project(TurnAction::Attack(entity(GOBLIN)), false, &[], true).unwrap();
         assert_eq!(
-            msg.text, "Knight attacks Goblin — no effect.",
+            msg.text, "Knight attacks Goblin - no effect.",
             "a cancelled action never invents a reason"
         );
     }
@@ -951,7 +958,7 @@ mod tests {
         assert_eq!(msg.kind, MessageKind::Ability);
         assert_eq!(
             msg.text,
-            "Knight uses Shield Bash on Goblin — 4 blunt damage; Staggered."
+            "Knight uses Shield Bash on Goblin - 4 blunt damage; Staggered."
         );
     }
 
@@ -983,7 +990,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(msg.text, "Knight uses Raise Shield — Raised.");
+        assert_eq!(msg.text, "Knight uses Raise Shield - Raised.");
     }
 
     #[test]
@@ -1030,7 +1037,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             msg.text,
-            "Knight uses Sweeping Cut on Goblin — Goblin takes 4 slash damage; \
+            "Knight uses Sweeping Cut on Goblin - Goblin takes 4 slash damage; \
              Rat takes 3 slash damage and is Blinded."
         );
     }
@@ -1077,7 +1084,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            interrupted.text, "Knight's Shield Bash is interrupted — staggered.",
+            interrupted.text, "Knight's Shield Bash is interrupted - staggered.",
             "a typed reason is trustworthy, so it is the one failure detail shown"
         );
     }
@@ -1126,7 +1133,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             msg.text,
-            "someone uses Ability_Unknown on someone — 2 blunt damage; Status_Unknown."
+            "someone uses Ability_Unknown on someone - 2 blunt damage; Status_Unknown."
         );
         assert!(!msg.text.contains(&entity_id(entity(GOBLIN)).to_string()));
     }
@@ -1274,7 +1281,7 @@ mod tests {
             .expect("a captured resolution projects");
         assert_eq!(msg.kind.label(), "combat");
         assert_eq!(
-            msg.text, "Goblin attacks Knight — 3 slash damage.",
+            msg.text, "Goblin attacks Knight - 3 slash damage.",
             "the verdict is the anchor, the damage its outcome"
         );
         assert_eq!(
@@ -1317,7 +1324,7 @@ mod tests {
         assert_eq!(msg.kind.label(), "ability");
         assert_eq!(
             msg.text,
-            "Goblin uses Shield Bash on Knight — 4 blunt damage."
+            "Goblin uses Shield Bash on Knight - 4 blunt damage."
         );
     }
 
@@ -1373,5 +1380,170 @@ mod tests {
             cells: vec![p(2, 2)],
         }];
         assert!(project_resolution(&orphan, entity(PLAYER), true).is_none());
+    }
+
+    /// Every player-visible message must draw in the game UI. The atlas the UI
+    /// panels build carries printable ASCII plus the box glyphs; an unsupported
+    /// rune (a typographic dash, say) would fall back to the unknown-glyph
+    /// square. This battery projects one message from every template and checks
+    /// each character against the real UI charset, so a template cannot
+    /// reintroduce an unsupported separator.
+    #[test]
+    fn player_messages_use_only_glyphs_the_ui_atlas_carries() {
+        let names = Names::new();
+        let atlas = Atlas::build(&crate::ui::ui_chars());
+
+        assert_eq!(MESSAGE_SEPARATOR, " - ", "one shared ASCII separator");
+        for ch in MESSAGE_SEPARATOR.chars() {
+            assert!(
+                ch.is_ascii_graphic() || ch == ' ',
+                "separator is ASCII: {ch:?}"
+            );
+            assert_ne!(atlas.slot(ch), 0, "separator {ch:?} has no atlas bitmap");
+        }
+
+        let attack = |subevents: &[Subevent]| {
+            project(TurnAction::Attack(entity(GOBLIN)), true, subevents, true)
+        };
+        let ability = |subevents: &[Subevent], named: Option<&str>, target: Entity| {
+            project_action(
+                entity(PLAYER),
+                TurnAction::UseAbility { target },
+                true,
+                subevents,
+                entity(PLAYER),
+                &names,
+                &everything_visible,
+                named,
+            )
+        };
+
+        let hit = |defender: Entity| Subevent::Hit {
+            attacker: entity(PLAYER),
+            defender,
+            cells: vec![p(3, 2)],
+        };
+        let damage = |target: Entity, amount: i32, dtype: &str| Subevent::Damage {
+            target,
+            amount,
+            dtype: dtype.to_string(),
+            cells: vec![p(3, 2)],
+        };
+        let status = |target: Entity, id: &str| Subevent::Status {
+            target,
+            status: id.to_string(),
+            cells: vec![p(3, 2)],
+        };
+        let used = |ability: &str, target: Entity| Subevent::Ability {
+            user: entity(PLAYER),
+            ability: ability.to_string(),
+            target,
+            cells: vec![p(2, 2), p(3, 2)],
+        };
+
+        let cases: [Option<PlayerMessage>; 12] = [
+            attack(&[hit(entity(GOBLIN)), damage(entity(GOBLIN), 4, "slash")]),
+            attack(&[Subevent::Missed {
+                attacker: entity(PLAYER),
+                defender: entity(GOBLIN),
+                cells: vec![p(3, 2)],
+            }]),
+            attack(&[Subevent::Blocked {
+                attacker: entity(PLAYER),
+                defender: entity(GOBLIN),
+                cells: vec![p(3, 2)],
+            }]),
+            attack(&[hit(entity(GOBLIN))]),
+            attack(&[]),
+            ability(
+                &[
+                    damage(entity(GOBLIN), 4, "blunt"),
+                    status(entity(GOBLIN), "Status_Staggered"),
+                    used("Ability_ShieldBash", entity(GOBLIN)),
+                ],
+                Some("Ability_ShieldBash"),
+                entity(GOBLIN),
+            ),
+            ability(
+                &[Subevent::WindupStarted {
+                    actor: entity(PLAYER),
+                    ability: "Ability_ShieldBash".to_string(),
+                    target: entity(GOBLIN),
+                    cells: vec![p(2, 2), p(3, 2)],
+                }],
+                None,
+                entity(GOBLIN),
+            ),
+            ability(
+                &[Subevent::WindupCompleted {
+                    actor: entity(PLAYER),
+                    ability: "Ability_ShieldBash".to_string(),
+                    target: entity(GOBLIN),
+                    cells: vec![p(2, 2), p(3, 2)],
+                }],
+                None,
+                entity(GOBLIN),
+            ),
+            ability(
+                &[Subevent::WindupInterrupted {
+                    actor: entity(PLAYER),
+                    ability: "Ability_ShieldBash".to_string(),
+                    reason: "staggered".to_string(),
+                    cells: vec![p(2, 2)],
+                }],
+                None,
+                entity(GOBLIN),
+            ),
+            ability(
+                &[Subevent::WindupCancelled {
+                    actor: entity(PLAYER),
+                    ability: "Ability_ShieldBash".to_string(),
+                    reason: String::new(),
+                    cells: vec![p(2, 2)],
+                }],
+                None,
+                entity(GOBLIN),
+            ),
+            ability(
+                &[
+                    damage(entity(GOBLIN), 4, "slash"),
+                    Subevent::Damage {
+                        target: entity(RAT),
+                        amount: 3,
+                        dtype: "slash".to_string(),
+                        cells: vec![p(3, 3)],
+                    },
+                    status(entity(RAT), "Status_Blinded"),
+                    used("Ability_SweepingCut", entity(GOBLIN)),
+                ],
+                None,
+                entity(GOBLIN),
+            ),
+            ability(
+                &[status(entity(PLAYER), "Status_Raised")],
+                None,
+                entity(PLAYER),
+            ),
+        ];
+
+        let mut checked = 0;
+        for message in cases.into_iter().flatten() {
+            for ch in message.text.chars() {
+                assert!(
+                    ch.is_ascii_graphic() || ch == ' ',
+                    "{ch:?} in {:?} is not printable ASCII",
+                    message.text
+                );
+                assert_ne!(
+                    atlas.slot(ch),
+                    0,
+                    "{ch:?} in {:?} has no atlas bitmap, so it would draw as the \
+                     unknown square",
+                    message.text
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 12, "every player template is covered");
     }
 }
