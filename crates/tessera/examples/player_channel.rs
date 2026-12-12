@@ -7,7 +7,10 @@
 //! read). This diagnostic loads the shipped content, plays two resolved actions
 //! (a melee bump and a Shield Bash), and prints each channel under its own
 //! heading: the player channel shows one concise sentence per action, while the
-//! raw channel still carries every diagnostic event line.
+//! raw channel still carries every diagnostic event line. A second section does
+//! the same for a scheduled goblin that attacks from its `ActorTurnStart` script
+//! hook while the player waits: the scripted resolution reaches the player
+//! channel, and dropping nothing from the raw stream.
 //!
 //! Run with:
 //! ```sh
@@ -97,4 +100,44 @@ fn main() {
     for line in sim.log() {
         println!("  {line}");
     }
+
+    // -- the scripted turn hook -------------------------------------------
+    //
+    // A scheduled goblin decides its turn in its `ActorTurnStart` script hook.
+    // The player simply waits: the attack the hook dispatches must still reach
+    // the player channel, and the raw stream keeps every diagnostic line.
+    let broker = Arc::new(RwLock::new(EntityBroker::new()));
+    let bridge = ScriptBridge::new(broker.clone());
+    bridge.set_world(world.clone());
+    let (player, goblin) = {
+        let mut b = broker.write().unwrap();
+        let player = spawn_at(&mut b, &world, "Knight", 2, 2);
+        let goblin = spawn_at(&mut b, &world, "Goblin", 3, 2);
+        (player, goblin)
+    };
+    let mut sim = Sim::from_shared(
+        broker.clone(),
+        Some(bridge),
+        demo_zone(20, 10),
+        player,
+        Some(goblin),
+    );
+    sim.submit_action(PlayerAction::Wait).expect("wait");
+    sim.submit_action(PlayerAction::Wait).expect("wait");
+
+    println!();
+    println!(
+        "scripted hook — player channel ({}):",
+        sim.player_messages().len()
+    );
+    for message in sim.player_messages() {
+        println!("  [{}] {}", message.kind.label(), message.text);
+    }
+    println!();
+    println!("scripted hook — raw channel ({}):", sim.log().len());
+    for line in sim.log() {
+        println!("  {line}");
+    }
+    println!();
+    println!("scripted hook — player hp: {}", sim.player_health());
 }
