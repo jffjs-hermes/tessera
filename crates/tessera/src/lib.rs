@@ -9,6 +9,7 @@
 pub mod devtools;
 pub mod mods;
 pub mod player_log;
+pub mod player_projection;
 pub mod scripting;
 pub mod sim;
 pub mod sim_run;
