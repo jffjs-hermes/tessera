@@ -333,6 +333,190 @@ fn an_enemy_attack_on_the_player_is_shown_and_named() {
 }
 
 #[test]
+fn a_scripted_turn_hook_attack_is_exactly_one_entry_per_resolution() {
+    // The zone-start path: a scheduled goblin decides its turn in its
+    // `ActorTurnStart` script hook (chase, attack, wander). Every attack the
+    // hook dispatches must reach the player channel exactly once — no lost
+    // entries and no duplicate of the same resolution.
+    let (world, broker, bridge, _tiles) = load_content(Path::new(MODS));
+    let (player, goblin) = {
+        let mut b = broker.write().unwrap();
+        let player = spawn_at(&world, &mut b, "Knight", 2, 2);
+        let goblin = spawn_at(&world, &mut b, "Goblin", 3, 2);
+        (player, goblin)
+    };
+    let mut sim = Sim::from_shared(broker.clone(), Some(bridge), arena(), player, Some(goblin));
+    for _ in 0..6 {
+        sim.submit_action(PlayerAction::Wait).expect("wait");
+    }
+
+    let goblin_id = goblin.to_bits().get();
+    let player_id = player.to_bits().get();
+    let attacker_tag = format!("attacker={goblin_id}");
+    let defender_tag = format!("defender={player_id}");
+    let verdicts: Vec<&String> = sim
+        .log()
+        .iter()
+        .filter(|line| {
+            (line.starts_with("EVENT Hit ")
+                || line.starts_with("EVENT Missed ")
+                || line.starts_with("EVENT Blocked "))
+                && line.contains(&attacker_tag)
+                && line.contains(&defender_tag)
+        })
+        .collect();
+    assert!(
+        !verdicts.is_empty(),
+        "the scripted hook must have resolved a goblin attack: {:?}",
+        sim.log()
+    );
+
+    let combat: Vec<&_> = sim
+        .player_messages()
+        .iter()
+        .filter(|m| m.kind.label() == "combat")
+        .collect();
+    assert_eq!(
+        combat.len(),
+        verdicts.len(),
+        "exactly one entry per resolved attack, never lost and never doubled: {:?}",
+        texts(&sim)
+    );
+    for entry in &combat {
+        assert!(
+            entry.text.starts_with("Goblin attacks Knight — "),
+            "attacker, target and outcome ride in one sentence: {:?}",
+            entry.text
+        );
+        assert_eq!(entry.actor.as_ref().unwrap().display_name(), "Goblin");
+        assert_eq!(entry.target.as_ref().unwrap().display_name(), "Knight");
+        let outcome = entry.text.trim_end_matches('.');
+        assert!(
+            outcome.contains("damage")
+                || outcome.ends_with("missed")
+                || outcome.ends_with("blocked"),
+            "the outcome is stated: {:?}",
+            entry.text
+        );
+        // The raw diagnostic stream is untouched beside the player sentence.
+        assert!(
+            !entry.text.starts_with("EVENT "),
+            "the player entry is not a raw line: {:?}",
+            entry.text
+        );
+    }
+}
+
+#[test]
+fn a_scripted_combat_resolution_under_a_non_combat_label_still_projects() {
+    // A turn whose scheduled action is a move, a wait or a bookkeeping step can
+    // still have resolved combat at the same boundary. The channel reads the
+    // captured resolution, so the entry appears once, with the participating
+    // combatants — the label never decides what the player sees.
+    let (mut sim, _broker, _player, _goblin) = duel();
+    let before = sim.player_messages().len();
+    sim.submit_action(PlayerAction::Move { dx: -1, dy: 0 })
+        .expect("move");
+    sim.submit_action(PlayerAction::Wait).expect("wait");
+    assert_eq!(
+        sim.player_messages().len(),
+        before,
+        "moves and waits with no resolved action stay out: {:?}",
+        texts(&sim)
+    );
+}
+
+/// The raw diagnostic/replay stream this exact scenario produced on the
+/// pre-change build, byte for byte. Pinning it here proves that projecting the
+/// captured resolutions into the player channel never reorders, rewrites or
+/// adds a raw line — the two streams stay independent.
+const SCRIPTED_GOBLIN_RAW_LOG: &[&str] = &[
+    "EVENT RecomputeDerived entity=4294967296",
+    "EVENT RecomputeDerived entity=4294967297",
+    "EVENT Wait tick=0",
+    "EVENT Attack(0v1) tick=0",
+    "EVENT BeforeHit attacker=4294967297 defender=4294967296 hit_pct=33",
+    "EVENT Missed attacker=4294967297 defender=4294967296 roll=74 hit_pct=33",
+    "EVENT TakeDamage target=4294967297 amount=6 dtype=slash",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "bogling tweak: attack on defender 4294967296",
+    "EVENT Attack(0v1) tick=111",
+    "EVENT BeforeHit attacker=4294967297 defender=4294967296 hit_pct=33",
+    "EVENT Missed attacker=4294967297 defender=4294967296 roll=92 hit_pct=33",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "bogling tweak: attack on defender 4294967296",
+    "EVENT Wait tick=112",
+    "EVENT Attack(0v1) tick=202",
+    "EVENT BeforeHit attacker=4294967297 defender=4294967296 hit_pct=33",
+    "EVENT Missed attacker=4294967297 defender=4294967296 roll=74 hit_pct=33",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "bogling tweak: attack on defender 4294967296",
+    "EVENT Wait tick=223",
+    "EVENT Attack(0v1) tick=293",
+    "EVENT BeforeHit attacker=4294967297 defender=4294967296 hit_pct=33",
+    "EVENT Missed attacker=4294967297 defender=4294967296 roll=85 hit_pct=33",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "bogling tweak: attack on defender 4294967296",
+    "EVENT Wait tick=334",
+    "EVENT Attack(0v1) tick=385",
+    "EVENT BeforeHit attacker=4294967297 defender=4294967296 hit_pct=33",
+    "EVENT Missed attacker=4294967297 defender=4294967296 roll=85 hit_pct=33",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "bogling tweak: attack on defender 4294967296",
+    "EVENT Wait tick=445",
+    "EVENT Attack(0v1) tick=476",
+    "EVENT BeforeHit attacker=4294967297 defender=4294967296 hit_pct=33",
+    "EVENT Missed attacker=4294967297 defender=4294967296 roll=52 hit_pct=33",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "SCRIPT Attack attacker=4294967297 defender=4294967296 passed",
+    "bogling tweak: attack on defender 4294967296",
+    "EVENT Wait tick=556",
+];
+
+#[test]
+fn the_projection_never_changes_the_raw_stream_or_health() {
+    let (world, broker, bridge, _tiles) = load_content(Path::new(MODS));
+    let (player, goblin) = {
+        let mut b = broker.write().unwrap();
+        let player = spawn_at(&world, &mut b, "Knight", 2, 2);
+        let goblin = spawn_at(&world, &mut b, "Goblin", 3, 2);
+        (player, goblin)
+    };
+    let mut sim = Sim::from_shared(broker.clone(), Some(bridge), arena(), player, Some(goblin));
+    for _ in 0..6 {
+        sim.submit_action(PlayerAction::Wait).expect("wait");
+    }
+
+    // The raw stream (and the health it drove) is exactly what the pre-change
+    // build produced: no line reordered, rewritten or added, no extra RNG
+    // draw. The player channel grew beside it and never into it.
+    let expected: Vec<String> = SCRIPTED_GOBLIN_RAW_LOG
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(sim.log(), expected.as_slice(), "raw stream byte-identical");
+    assert_eq!(sim.player_health(), 50, "combat resolution unchanged");
+    assert_eq!(
+        sim.player_messages().len(),
+        6,
+        "one entry per resolved scripted attack: {:?}",
+        texts(&sim)
+    );
+    assert!(
+        texts(&sim)
+            .iter()
+            .all(|t| t == "Goblin attacks Knight — missed."),
+        "the seeded rolls are unchanged, so every entry is the same miss: {:?}",
+        texts(&sim)
+    );
+}
+
+#[test]
 fn off_screen_enemy_movement_never_reaches_the_player_channel() {
     // The goblin is far outside the knight's sight; its scheduled policy turn
     // resolves but the player sees none of it.

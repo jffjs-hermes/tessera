@@ -23,7 +23,10 @@
 //! * an action is shown when it involves the player or when the player can see
 //!   a participant at the event's own cell, so AI activity off-screen never
 //!   reaches the player channel;
-//! * moves, waits and pure bookkeeping never produce a player entry.
+//! * a move, a wait or a bookkeeping step never produces a player entry on its
+//!   own — but when the same turn's boundary captured a resolved attack or
+//!   ability (a scripted turn hook resolving combat), that resolution is
+//!   projected from the events rather than from the action label.
 
 use hecs::Entity;
 use tessera_core::events::Point;
@@ -116,6 +119,41 @@ impl Subevent {
             | Subevent::WindupCompleted { cells, .. }
             | Subevent::WindupInterrupted { cells, .. }
             | Subevent::WindupCancelled { cells, .. } => cells,
+        }
+    }
+
+    /// Whether `entity` takes part in this event (either side of a verdict, the
+    /// effected target, the ability's user or its target, the actor of a
+    /// telegraph phase). The visibility gate uses it so a resolution the player
+    /// participates in is always observable, whatever the cells say.
+    pub fn involves(&self, entity: Entity) -> bool {
+        match self {
+            Subevent::Hit {
+                attacker, defender, ..
+            }
+            | Subevent::Missed {
+                attacker, defender, ..
+            }
+            | Subevent::Blocked {
+                attacker, defender, ..
+            } => *attacker == entity || *defender == entity,
+            Subevent::Damage { target, .. }
+            | Subevent::Status { target, .. }
+            | Subevent::Death { target, .. } => *target == entity,
+            Subevent::Ability { user, target, .. }
+            | Subevent::WindupStarted {
+                actor: user,
+                target,
+                ..
+            }
+            | Subevent::WindupCompleted {
+                actor: user,
+                target,
+                ..
+            } => *user == entity || *target == entity,
+            Subevent::WindupInterrupted { actor, .. } | Subevent::WindupCancelled { actor, .. } => {
+                *actor == entity
+            }
         }
     }
 }
@@ -239,8 +277,20 @@ pub fn project_action(
         TurnAction::Attack(defender) => (defender, false),
         TurnAction::UseAbility { target } => (target, true),
         TurnAction::UseAbilityNamed { target, .. } => (target, true),
-        // Moves, waits and bookkeeping actions are not player-channel events.
-        TurnAction::MoveTo(_) | TurnAction::Wait | TurnAction::Costed { .. } => return None,
+        // Moves, waits and bookkeeping actions are not player-channel events by
+        // themselves. The capture is still the authority: a scripted turn hook
+        // can resolve an attack or an ability at this same boundary, so the
+        // projection reads those events instead of the action label.
+        TurnAction::MoveTo(_) | TurnAction::Wait | TurnAction::Costed { .. } => {
+            return project_resolution(
+                &ResolutionContext {
+                    subevents,
+                    player,
+                    names,
+                },
+                is_visible,
+            );
+        }
     };
 
     // Off-screen AI activity stays out of the channel: an action nobody the
@@ -265,6 +315,85 @@ pub fn project_action(
         )
     } else {
         project_attack(actor, target, charged, subevents, names)
+    }
+}
+
+/// One turn's captured resolution events, read on their own.
+///
+/// A turn's *scheduled action* and the *resolutions its dispatch boundary
+/// recorded* are two different facts. A scripted turn hook can resolve an
+/// attack while the actor's scheduled action is a move, a wait or a
+/// bookkeeping step, so the player channel reads these captured events rather
+/// than the action label. Nothing here infers an action from `Wait`, and
+/// nothing parses a raw log line: the sink the boundary drains is already
+/// typed and causal.
+pub struct ResolutionContext<'a> {
+    pub subevents: &'a [Subevent],
+    pub player: Entity,
+    pub names: &'a dyn ContentNames,
+}
+
+/// Project the resolution a turn's captured events recorded, independent of
+/// the turn's scheduled-action label.
+///
+/// Returns at most one message: the first resolution the boundary captured (a
+/// melee verdict or an ability use, in dispatch order — one actor resolves one
+/// action per turn), rendered by the same wording [`project_action`] uses for a
+/// labelled combat action. `None` when the capture holds no resolved action, so
+/// a plain move or wait stays silent exactly as before.
+///
+/// The visibility policy is [`project_action`]'s: shown when the player takes
+/// part in the resolution or when a participant's own event-time cell is in the
+/// player's sight; off-screen AI-versus-AI activity stays out.
+pub fn project_resolution(
+    context: &ResolutionContext<'_>,
+    is_visible: &dyn Fn(Point) -> bool,
+) -> Option<PlayerMessage> {
+    let subevents = context.subevents;
+    let names = context.names;
+    let player = context.player;
+    let anchor = subevents.iter().find(|s| {
+        matches!(
+            s,
+            Subevent::Hit { .. }
+                | Subevent::Missed { .. }
+                | Subevent::Blocked { .. }
+                | Subevent::Ability { .. }
+                | Subevent::WindupStarted { .. }
+                | Subevent::WindupCompleted { .. }
+                | Subevent::WindupInterrupted { .. }
+                | Subevent::WindupCancelled { .. }
+        )
+    })?;
+    let involved = subevents.iter().any(|s| s.involves(player));
+    if !involved
+        && !subevents
+            .iter()
+            .any(|s| s.cells().iter().any(|c| is_visible(*c)))
+    {
+        return None;
+    }
+    match anchor {
+        Subevent::Hit {
+            attacker, defender, ..
+        }
+        | Subevent::Missed {
+            attacker, defender, ..
+        }
+        | Subevent::Blocked {
+            attacker, defender, ..
+        } => project_attack(*attacker, *defender, true, subevents, names),
+        Subevent::Ability { user, target, .. } => {
+            project_ability(*user, *target, true, subevents, names, None)
+        }
+        Subevent::WindupStarted { actor, target, .. }
+        | Subevent::WindupCompleted { actor, target, .. } => {
+            project_ability(*actor, *target, true, subevents, names, None)
+        }
+        Subevent::WindupInterrupted { actor, .. } | Subevent::WindupCancelled { actor, .. } => {
+            project_ability(*actor, *actor, true, subevents, names, None)
+        }
+        _ => None,
     }
 }
 
@@ -1098,5 +1227,151 @@ mod tests {
             1,
             "one entry per action, never two"
         );
+    }
+
+    /// The projection helper for a turn's captured resolution, so each case
+    /// reads as one call.
+    fn project_resolution(
+        subevents: &[Subevent],
+        player: Entity,
+        visible: bool,
+    ) -> Option<PlayerMessage> {
+        let names = Names::new();
+        let sees: &dyn Fn(Point) -> bool = if visible {
+            &everything_visible
+        } else {
+            &nothing_visible
+        };
+        super::project_resolution(
+            &ResolutionContext {
+                subevents,
+                player,
+                names: &names,
+            },
+            sees,
+        )
+    }
+
+    #[test]
+    fn a_resolved_attack_projects_even_when_the_turn_is_a_wait() {
+        // The dispatch boundary recorded a goblin's attack on the player; the
+        // actor's scheduled action was a wait. The channel reads the captured
+        // verdict, so the attack is not lost with the label.
+        let subevents = [
+            Subevent::Hit {
+                attacker: entity(GOBLIN),
+                defender: entity(PLAYER),
+                cells: vec![p(2, 2), p(3, 2)],
+            },
+            Subevent::Damage {
+                target: entity(PLAYER),
+                amount: 3,
+                dtype: "slash".to_string(),
+                cells: vec![p(2, 2)],
+            },
+        ];
+        let msg = project_resolution(&subevents, entity(PLAYER), true)
+            .expect("a captured resolution projects");
+        assert_eq!(msg.kind.label(), "combat");
+        assert_eq!(
+            msg.text, "Goblin attacks Knight — 3 slash damage.",
+            "the verdict is the anchor, the damage its outcome"
+        );
+        assert_eq!(
+            msg.actor.as_ref().unwrap().display_name(),
+            "Goblin",
+            "the attacker is named, not the actor the label described"
+        );
+        assert_eq!(msg.target.as_ref().unwrap().display_name(), "Knight");
+
+        // The same turn read through its scheduled-action label: a wait alone
+        // is silent, but a wait that carried this capture yields the very same
+        // single entry — never two, and never a message inferred from `Wait`.
+        let via_label = project(TurnAction::Wait, true, &subevents, true)
+            .expect("the label path reads the capture");
+        assert_eq!(via_label, msg, "one entry whichever path reads the turn");
+        assert!(
+            project(TurnAction::Wait, true, &[], true).is_none(),
+            "a wait with no captured resolution stays silent"
+        );
+    }
+
+    #[test]
+    fn a_resolved_ability_projects_even_when_the_turn_is_a_move() {
+        let subevents = [
+            Subevent::Damage {
+                target: entity(PLAYER),
+                amount: 4,
+                dtype: "blunt".to_string(),
+                cells: vec![p(3, 2)],
+            },
+            Subevent::Ability {
+                user: entity(GOBLIN),
+                ability: "Ability_ShieldBash".to_string(),
+                target: entity(PLAYER),
+                cells: vec![p(2, 2), p(3, 2)],
+            },
+        ];
+        let msg = project_resolution(&subevents, entity(PLAYER), true)
+            .expect("a captured ability resolves");
+        assert_eq!(msg.kind.label(), "ability");
+        assert_eq!(
+            msg.text,
+            "Goblin uses Shield Bash on Knight — 4 blunt damage."
+        );
+    }
+
+    #[test]
+    fn off_screen_scripted_combat_stays_silent_in_the_event_path() {
+        // Neither participant is the player and no captured cell is in sight:
+        // the AI-versus-AI resolution never reaches the player channel.
+        let subevents = [
+            Subevent::Hit {
+                attacker: entity(GOBLIN),
+                defender: entity(RAT),
+                cells: vec![p(15, 8), p(16, 8)],
+            },
+            Subevent::Damage {
+                target: entity(RAT),
+                amount: 2,
+                dtype: "slash".to_string(),
+                cells: vec![p(16, 8)],
+            },
+        ];
+        assert!(
+            project_resolution(&subevents, entity(PLAYER), false).is_none(),
+            "off-screen scripted combat is silent"
+        );
+        // In sight, the same resolution is shown.
+        assert!(
+            project_resolution(&subevents, entity(PLAYER), true).is_some(),
+            "observable scripted combat is shown"
+        );
+        // Involving the player is observable even if the cells say otherwise
+        // (a participant's cell the viewer cannot see is not a reason to hide
+        // combat the player took part in).
+        let on_player = [Subevent::Hit {
+            attacker: entity(GOBLIN),
+            defender: entity(PLAYER),
+            cells: vec![p(15, 8), p(16, 8)],
+        }];
+        assert!(project_resolution(&on_player, entity(PLAYER), false).is_some());
+    }
+
+    #[test]
+    fn an_empty_capture_stays_silent() {
+        assert!(
+            project_resolution(&[], entity(PLAYER), true).is_none(),
+            "no captured resolution, no entry"
+        );
+        // Effect-only captures (a stray damage with no verdict or ability)
+        // carry no resolvable action, so nothing is invented.
+        let orphan = [Subevent::Damage {
+            target: entity(PLAYER),
+            amount: 1,
+            dtype: "generic".to_string(),
+            cells: vec![p(2, 2)],
+        }];
+        assert!(project_resolution(&orphan, entity(PLAYER), true).is_none());
     }
 }
