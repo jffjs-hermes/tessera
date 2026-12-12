@@ -99,6 +99,77 @@ resolution of the log, HUD and dialogs without touching the tile pass. The UI
 layer composes into the 228x114 grid; the world layer keeps its own 80x50 grid.
 Pass order is fixed — world clears, UI loads, devtools overlay loads on top.
 
+## Player log policy: the gameplay column reads the player channel
+
+The message-log column shows **player messages**, not the raw diagnostic
+stream. The simulation keeps two independent ordered collections, and only the
+second one reaches the UI:
+
+- `Sim::log()` — the raw log: one `EVENT ...` / `CMD ...` / `SCRIPT ...` line
+  per step, deterministic and byte-stable. It is the replay seed, the golden
+  fixture and the dev-console record, and it keeps everything: routine
+  `EVENT Move` / `EVENT Wait` / `EVENT RecomputeDerived` chatter, script
+  diagnostics and every combat subevent (`BeforeHit`, `Hit`, `TakeDamage`, ...).
+- `Sim::player_messages()` (the `PlayerLog` in `crates/tessera/src/player_log.rs`)
+  — a typed `Vec<PlayerMessage>` of `{ kind: MessageKind, text, actor, target }`
+  entries. `player_projection::project_action` appends at most one entry per
+  resolved player action, from typed event data and with names resolved at
+  append time.
+
+The UI is a pure reader of the second stream: `ui::snapshot::build` copies the
+newest `LOG_TAIL` (32) messages into `UiSnapshot.log_tail: Vec<LogEntry>`, and
+`ui::shell::log_cells` lays those entries out with `ui::shell::log_rows`. There
+is **no prefix filtering** anywhere in the path — a line is absent from the
+column because the projection never wrote a message for it, not because the UI
+matched `EVENT`/`CMD` text. Blank sentences are dropped by the snapshot as a
+rendering decision, so they never take a row.
+
+The approved player-facing policy is applied in the projection (P2), and the UI
+inherits it unchanged:
+
+- routine movement, waits and derived-stat recomputes produce no message;
+- combat and ability outcomes are shown as one concise sentence per action
+  (`Player attacks Goblin — 7 damage.`), with no duplicated raw subevents;
+- only what the player can observe reaches the channel — an off-screen enemy
+  action is not projected at all;
+- `Sim::log()` stays complete and untouched by any of this, so the dev console,
+  headless transcripts and replay goldens read exactly what they always did.
+
+```mermaid
+flowchart TD
+    subgraph sim["crates/tessera/src — Sim"]
+        Dispatch["Sim::submit_action / scheduler turn<br/>typed events dispatched"]
+        Raw["Sim::log() -> &amp;[String]<br/>EVENT / CMD / SCRIPT, one line per step"]
+        Channel["Sim::player_log() -> &amp;PlayerLog<br/>Sim::player_messages() -> &amp;[PlayerMessage]"]
+        Save["save / load<br/>the channel is presentation state, never saved"]
+    end
+
+    subgraph proj["crates/tessera/src/player_projection.rs"]
+        Project["project_action(name, action, events, ...)<br/>visible-and-relevant only, one entry per action"]
+        Append["PlayerLog::push(PlayerMessage {<br/>kind: MessageKind, text, actor: ActorRef, target: ActorRef })"]
+    end
+
+    subgraph ui["crates/tessera/src/ui"]
+        Build["snapshot::build -> UiSnapshot.log_tail: Vec&lt;LogEntry&gt;<br/>newest LOG_TAIL messages, blank text dropped"]
+        Rows["shell::log_cells -> shell::log_rows(&amp;[LogEntry], width, height)<br/>entry-aware wrapping + separators, bottom-aligned"]
+        Frame["shell::compose -> Frame { world, ui }"]
+    end
+
+    Console["dev console / headless transcript / replay goldens<br/>read Sim::log() unchanged"]
+
+    Dispatch --> Raw
+    Dispatch --> Project
+    Project --> Append --> Channel
+    Channel --> Build --> Rows --> Frame
+    Raw --> Console
+    Channel -. "never saved" .-> Save
+```
+
+The `MessageKind` on each `LogEntry` is carried through the snapshot so a later
+per-category styling or filtering pass can read it as data; the accepted layout
+draws the sentence alone and keeps the 114x57 logical shell, the 2x density and
+the existing column geometry.
+
 ## Runnable verification
 
 ```sh
@@ -112,6 +183,10 @@ cargo run -q -p tessera -- --ui-frame 2 --ui-panel targeting
 # Mapping tests: resizes, display-density changes, letterbox rejection, hit test.
 cargo test -p tessera --test ui_resize_mapping --test ui_profiles
 cargo test -p tessera-render --lib
+
+# Gameplay log policy: routine moves/waits stay quiet, a melee bump leaves one
+# typed entry, and `Sim::log()` keeps every raw line.
+cargo test -p tessera --test ui_shell
 
 # Windowed path (needs a working GPU surface; resize the window to see the
 # whole frame re-fit while the tile grid keeps its geometry).
