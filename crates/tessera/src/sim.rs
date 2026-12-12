@@ -43,6 +43,7 @@ use tessera_core::zone::Zone;
 use tessera_render::Cell;
 use tessera_render::atlas::Atlas;
 
+use crate::player_projection::{ActionContext, ContentNames, Subevent, project_action};
 use crate::scripting::{ScriptBridge, entity_to_id, int_params};
 
 /// Deterministic seed for the demo's forked RNG streams. The sim never reads
@@ -148,8 +149,13 @@ pub struct Sim {
     /// The player-facing message channel: the typed, ordered projection of the
     /// same events this sim logs raw. It is a *separate* collection, so
     /// appending to it never moves a raw line — see [`crate::player_log`]. Empty
-    /// until a projection populates it; never saved.
+    /// until the combat/ability projection appends to it; never saved.
     player_log: crate::player_log::PlayerLog,
+    /// Typed records of the combat/ability events the action now resolving
+    /// dispatched. The turn boundary drains them in causal order and projects
+    /// them into the player channel (see [`crate::player_projection`]); nothing
+    /// in the raw log path reads this sink.
+    player_events: Arc<Mutex<Vec<Subevent>>>,
     /// Shared sink for the deterministic native event lines dispatched during
     /// a turn (`UseAbility`, `TakeDamage`, `ApplyStatus` — the headless
     /// event-log mapping). The LATE observers push here; the turn loop drains
@@ -1394,7 +1400,13 @@ impl Sim {
         // are re-registered identically on every construction — a save captures
         // *state*, not wiring, and load re-runs them exactly as zone start.
         let event_lines = Arc::new(Mutex::new(Vec::new()));
-        install_default_handlers(&mut ctx, bridge.as_ref(), event_lines.clone());
+        let player_events = Arc::new(Mutex::new(Vec::new()));
+        install_default_handlers(
+            &mut ctx,
+            bridge.as_ref(),
+            event_lines.clone(),
+            player_events.clone(),
+        );
 
         let speed = ctx
             .broker
@@ -1453,6 +1465,7 @@ impl Sim {
             facing: (1, 0),
             log: Vec::new(),
             player_log: crate::player_log::PlayerLog::new(),
+            player_events,
             event_lines,
             player_turns: 0,
             enemy_turns: 0,
@@ -1694,8 +1707,9 @@ impl Sim {
     // deliberately two calls deep (`push` / `messages`), so the raw consumers
     // and the player projection cannot accidentally share a buffer.
 
-    /// The whole player-message channel, oldest first. Empty for a simulation
-    /// no projection has populated (every simulation today).
+    /// The whole player-message channel, oldest first. An ordinary move or wait
+    /// never appends to it; a resolved combat or ability action appends one
+    /// entry.
     pub fn player_log(&self) -> &crate::player_log::PlayerLog {
         &self.player_log
     }
@@ -1711,6 +1725,76 @@ impl Sim {
     /// replay of this sim is unchanged by what a projection says to the player.
     pub fn push_player_message(&mut self, message: crate::player_log::PlayerMessage) -> usize {
         self.player_log.push(message)
+    }
+
+    /// Drain the typed records the action now resolving dispatched. This is
+    /// the correlation seam: the boundary that drains the raw event lines drains
+    /// these too, so a record here belongs to exactly one action and never
+    /// needs timestamp or string heuristics.
+    fn drain_player_subevents(&mut self) -> Vec<Subevent> {
+        let mut guard = self.player_events.lock().unwrap_or_else(|p| p.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    /// Render one resolved action into the player channel: at most one message,
+    /// built from the action's typed subevents. The raw log, the clocks and the
+    /// RNG streams are untouched — only the player channel grows.
+    fn project_player_action(
+        &mut self,
+        actor: Entity,
+        action: TurnAction,
+        charged: bool,
+        named_ability: Option<String>,
+    ) {
+        let subevents = self.drain_player_subevents();
+        let message = {
+            let world = self.bridge.as_ref().and_then(|b| b.world());
+            let broker = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            let names = SimContentNames {
+                world: world.as_deref(),
+                broker: &broker,
+            };
+            let origin = cell_in(&broker, self.player);
+            let radius = sight_radius_in(&broker, self.player);
+            let sees = |cell: Point| match origin {
+                Some(origin) => tessera_core::fov::is_visible(&self.ctx.map, origin, radius, cell),
+                None => false,
+            };
+            project_action(
+                &ActionContext {
+                    actor,
+                    action,
+                    charged,
+                    subevents: &subevents,
+                    player: self.player,
+                    names: &names,
+                    named_ability: named_ability.as_deref(),
+                },
+                &sees,
+            )
+        };
+        if let Some(message) = message {
+            self.push_player_message(message);
+        }
+    }
+
+    /// The granted ability id at `index`, for a use that cancelled before the
+    /// runtime recorded its own `UseAbility` event.
+    fn ability_id_at(&self, actor: Entity, index: u16) -> Option<String> {
+        let broker = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+        broker
+            .typed_part::<tessera_core::effects::Abilities>(
+                actor,
+                &PartTypeId::new(tessera_core::effects::PART_ABILITIES),
+            )?
+            .list
+            .get(index as usize)
+            .cloned()
+    }
+
+    /// The actor's first granted ability id (the unnamed-use turn action).
+    fn first_ability_id(&self, actor: Entity) -> Option<String> {
+        self.ability_id_at(actor, 0)
     }
 
     /// The player's current `Health.hp` (0 if absent), for the smoke test.
@@ -1904,7 +1988,13 @@ impl Sim {
                 msg: e.to_string(),
             })?;
         let event_lines = Arc::new(Mutex::new(Vec::new()));
-        install_default_handlers(&mut ctx, bridge.as_ref(), event_lines.clone());
+        let player_events = Arc::new(Mutex::new(Vec::new()));
+        install_default_handlers(
+            &mut ctx,
+            bridge.as_ref(),
+            event_lines.clone(),
+            player_events.clone(),
+        );
         let recompute_handler =
             install_recompute_derived(&mut ctx, bridge.as_ref(), scheduler.clone());
         let ability_recompute_handler = install_recompute_abilities(&mut ctx, bridge.as_ref());
@@ -1936,6 +2026,7 @@ impl Sim {
             // presentation state rebuilt from events, so it is not part of the
             // save and never was.
             player_log: crate::player_log::PlayerLog::new(),
+            player_events,
             event_lines,
             player_turns: data.player_turns,
             enemy_turns: 0,
@@ -2170,6 +2261,12 @@ impl Sim {
         // `UseAbility`'s turn line, then the causal `TakeDamage`/`ApplyStatus`
         // lines the LATE observers queued during dispatch).
         self.log.extend(drain_event_lines(&self.event_lines));
+        let named = match report.action {
+            TurnAction::UseAbilityNamed { index, .. } => self.ability_id_at(actor, index),
+            TurnAction::UseAbility { .. } => self.first_ability_id(actor),
+            _ => None,
+        };
+        self.project_player_action(actor, report.action, report.charged, named);
         // Drains any deaths observed during the turn *after* the scheduler
         // lock is released, so the respawn policy's spawn/despawn can mutate
         // the scheduler without re-entering the lock.
@@ -2239,6 +2336,12 @@ impl Sim {
         // Nested native event lines for this actor's turn (same mapping as the
         // player path — a staggered goblin, for instance, logs no Attack line).
         self.log.extend(drain_event_lines(&self.event_lines));
+        let named = match report.action {
+            TurnAction::UseAbilityNamed { index, .. } => self.ability_id_at(actor, index),
+            TurnAction::UseAbility { .. } => self.first_ability_id(actor),
+            _ => None,
+        };
+        self.project_player_action(actor, report.action, report.charged, named);
         // Drain deaths observed during the turn once the scheduler lock is
         // released (the respawn policy mutates the scheduler).
         if let Some(b) = &self.bridge {
@@ -2355,7 +2458,14 @@ impl Sim {
         })?;
         self.drain_recompute_queue();
         self.log.extend(drain_event_lines(&self.event_lines));
-        Ok(!matches!(outcome, EventOutcome::Cancelled { .. }))
+        let charged = !matches!(outcome, EventOutcome::Cancelled { .. });
+        self.project_player_action(
+            self.player,
+            TurnAction::UseAbility { target },
+            charged,
+            Some(ability.to_string()),
+        );
+        Ok(charged)
     }
 
     /// Native seeded wander primitive: pick one of the actor's walkable-empty
@@ -3148,6 +3258,7 @@ fn install_default_handlers(
     ctx: &mut SimContext,
     bridge: Option<&ScriptBridge>,
     event_lines: Arc<Mutex<Vec<String>>>,
+    player_events: Arc<Mutex<Vec<Subevent>>>,
 ) {
     // Content-level collision + occupancy: cancel any Move whose target is
     // not walkable, or whose target is already occupied by a live actor other
@@ -3177,6 +3288,11 @@ fn install_default_handlers(
     // `EVENT ApplyStatus` lines for the declarative ability path (the
     // `EVENT UseAbility` turn line is logged by the sim on the action turn).
     install_event_logging(ctx, event_lines);
+    // The typed capture for the player projection: the same events, recorded
+    // with their participants and cells instead of a formatted line, so one
+    // action can be rendered as a single sentence without touching the raw
+    // stream above.
+    install_player_capture(ctx, player_events);
     // Native effect runtime (declarative abilities/statuses): resolvers read
     // the shared content library, so reloads (in-place library swap) change
     // the definitions new applications resolve against without re-registration.
@@ -3348,6 +3464,200 @@ fn install_event_logging(ctx: &mut SimContext, event_lines: Arc<Mutex<Vec<String
             entity_to_id(ev.entity)
         ));
     });
+}
+
+/// The typed capture behind the player-message projection.
+///
+/// These LATE observers record what the action dispatched — verdict, damage,
+/// status, death, ability use, telegraph phase — with participants and cells at
+/// the event's own point. They append to their own sink, so the raw log above
+/// is untouched; the turn boundary drains the records and renders one sentence
+/// per action.
+fn install_player_capture(ctx: &mut SimContext, events: Arc<Mutex<Vec<Subevent>>>) {
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::events::Hit>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::Hit {
+                attacker: ev.attacker,
+                defender: ev.defender,
+                cells: cells_of(ctx, &[ev.attacker, ev.defender]),
+            });
+    });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::events::Missed>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::Missed {
+                attacker: ev.attacker,
+                defender: ev.defender,
+                cells: cells_of(ctx, &[ev.attacker, ev.defender]),
+            });
+    });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::events::Blocked>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::Blocked {
+                attacker: ev.attacker,
+                defender: ev.defender,
+                cells: cells_of(ctx, &[ev.attacker, ev.defender]),
+            });
+    });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::events::TakeDamage>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::Damage {
+                target: ev.target,
+                amount: ev.amount,
+                dtype: ev.dtype.clone(),
+                cells: cells_of(ctx, &[ev.target]),
+            });
+    });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::events::ApplyStatus>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::Status {
+                target: ev.target,
+                status: ev.status.clone(),
+                cells: cells_of(ctx, &[ev.target]),
+            });
+    });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::events::Death>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::Death {
+                target: ev.target,
+                cells: cells_of(ctx, &[ev.target]),
+            });
+    });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::events::UseAbility>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::Ability {
+                user: ev.user,
+                ability: ev.ability.clone(),
+                target: ev.target,
+                cells: cells_of(ctx, &[ev.user, ev.target]),
+            });
+    });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::windup::WindupStarted>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::WindupStarted {
+                actor: ev.actor,
+                ability: ev.ability.clone(),
+                target: ev.target,
+                cells: cells_of(ctx, &[ev.actor, ev.target]),
+            });
+    });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::windup::WindupCompleted>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::WindupCompleted {
+                actor: ev.actor,
+                ability: ev.ability.clone(),
+                target: ev.target,
+                cells: cells_of(ctx, &[ev.actor, ev.target]),
+            });
+    });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::windup::WindupInterrupted>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::WindupInterrupted {
+                actor: ev.actor,
+                ability: ev.ability.clone(),
+                reason: ev.reason.as_str().to_string(),
+                cells: cells_of(ctx, &[ev.actor]),
+            });
+    });
+    let sink = events;
+    ctx.register_observer::<tessera_core::windup::WindupCancelled>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::WindupCancelled {
+                actor: ev.actor,
+                ability: ev.ability.clone(),
+                reason: ev.reason.as_str().to_string(),
+                cells: cells_of(ctx, &[ev.actor]),
+            });
+    });
+}
+
+/// The cells of the given entities that currently carry a live position, in
+/// the order passed. A participant with no position contributes nothing (an
+/// absent cell is not visible, so the fail-closed direction).
+fn cells_of(ctx: &SimContext, entities: &[Entity]) -> Vec<Point> {
+    entities
+        .iter()
+        .filter_map(|entity| ctx.position(*entity))
+        .map(|pos| Point::new(pos.x, pos.y))
+        .collect()
+}
+
+/// The content-backed name resolver the projection reads.
+///
+/// An entity's display name is the blueprint its live render tile fingerprints
+/// to (the same identity rule the dev console uses, so the two never disagree);
+/// an ability or status renders the `name` its declaration carries. Nothing here
+/// invents a name, and an unresolvable entity stays unnamed so the message
+/// falls back to [`crate::player_log::UNNAMED_ACTOR`] rather than an id.
+struct SimContentNames<'a> {
+    world: Option<&'a World>,
+    broker: &'a EntityBroker,
+}
+
+impl SimContentNames<'_> {
+    fn declared_name(&self, part: &str, id: &str) -> Option<String> {
+        let library = self.world?.library();
+        let lib = library.read().unwrap_or_else(|p| p.into_inner());
+        lib.get(id)?
+            .part(part)?
+            .get("name")?
+            .as_str()
+            .map(str::to_string)
+    }
+}
+
+impl ContentNames for SimContentNames<'_> {
+    fn entity(&self, entity: Entity) -> Option<String> {
+        let tile = self
+            .broker
+            .world()
+            .get::<&RenderTile>(entity)
+            .ok()?
+            .tile
+            .clone();
+        let library = self.world?.library();
+        let lib = library.read().unwrap_or_else(|p| p.into_inner());
+        for id in lib.ids() {
+            if let Some(blueprint) = lib.get(id)
+                && blueprint
+                    .part("Render")
+                    .and_then(|render| render.get("tile"))
+                    .and_then(|value| value.as_str())
+                    == Some(tile.as_str())
+            {
+                return Some(id.clone());
+            }
+        }
+        None
+    }
+
+    fn ability(&self, id: &str) -> Option<String> {
+        self.declared_name("Ability", id)
+    }
+
+    fn status(&self, id: &str) -> Option<String> {
+        self.declared_name("Status", id)
+    }
 }
 
 /// The rule name a stat-ful entity's formula owner must register under; the
@@ -3627,7 +3937,7 @@ mod tests {
     }
 
     #[test]
-    fn player_channel_starts_empty_and_stays_empty_without_a_projection() {
+    fn ordinary_turns_stay_out_of_the_player_channel() {
         let mut sim = fixture();
         assert!(sim.player_log().is_empty());
         assert!(sim.player_messages().is_empty());
@@ -3635,7 +3945,7 @@ mod tests {
         assert!(!sim.log().is_empty(), "the raw stream still records turns");
         assert!(
             sim.player_messages().is_empty(),
-            "nothing projects into the channel yet, so it stays empty"
+            "moves and waits are raw-log events, never player-channel entries"
         );
     }
 

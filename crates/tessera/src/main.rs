@@ -17,6 +17,7 @@ mod devtools;
 // its typed surface reads as unused here; the library and test targets use it.
 #[allow(dead_code)]
 mod player_log;
+mod player_projection;
 mod scripting;
 mod sim;
 mod ui;
