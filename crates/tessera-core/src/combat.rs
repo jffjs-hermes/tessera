@@ -587,8 +587,9 @@ pub fn wielded_weapon(ctx: &SimContext, attacker: hecs::Entity) -> Weapon {
 ///    `"combat"` stream, fire exactly one of `Missed`/`Blocked`/`Hit`, and on a
 ///    hit dispatch `TakeDamage` with the weapon's damage type.
 ///
-/// The `TakeDamage` applicator (health decrement, the single `Death` emit, the
-/// `hp` floor at 0) stays where it is: this module never writes health.
+/// The `TakeDamage` applicator (health decrement, the live `hp` floor, the
+/// single `Death` emit at zero) stays where it is: this module never writes
+/// health.
 pub fn install_combat(ctx: &mut SimContext, tuning: CombatTuning) {
     install_combat_with_library(ctx, tuning, None);
 }
