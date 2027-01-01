@@ -43,8 +43,9 @@ pub use resolve::{
     GrantError, grant_ability_resources, invalidate_derived, sync_resources_from_effective,
 };
 pub use status::{
-    ApplyOutcome, StatusEffects, StatusInstance, application_chance, consume_skip_turn, elapse_all,
-    elapse_statuses, hp_after_damage, hp_floor, live_tag, marked_damage_flat, stun_active,
+    ApplyOutcome, StatusEffects, StatusInstance, WARD_TAG, WardAbsorb, application_chance,
+    consume_skip_turn, elapse_all, elapse_statuses, heal_applied, hp_after_damage, hp_floor,
+    live_tag, marked_damage_flat, max_hp, stun_active,
 };
 pub use types::{
     Abilities, COMBAT_STREAM_LABEL, ChargeMove, Charges, Damage, Derived, Effect, INDEPENDENT_CAP,

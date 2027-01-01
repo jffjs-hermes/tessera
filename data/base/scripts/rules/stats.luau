@@ -107,6 +107,12 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
     -- seam keeps the absent cache (detectable) and legacy energy speed.
     return
   end
+
+  -- Healing power: the Will factor as an integer percent,
+  -- `100 + heal_will_pct * (Will - 10)`. Heal formulas scale by this
+  -- percent (floor division); the native finalize step floors it at zero.
+  local healing = 100 + T.heal_will_pct * (attrs.will - 10)
+  if healing < 0 then healing = 0 end
   local level = engine.get_part(ev.target, "Level")
   local bonuses = engine.get_part(ev.target, "Bonuses") or {}
   local skills = engine.get_part(ev.target, "Skills") or {}
@@ -146,6 +152,7 @@ engine.on("RecomputeDerived", engine.NORMAL, function(ev)
     ac = ac_v,
     defense = defense(d, ac_v),
     speed = speed_with_load(speed_base(agi), gear, armor_mult),
+    healing = healing,
   })
 
   -- The combat cache: block chance plus per-type resistance and threshold.

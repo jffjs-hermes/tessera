@@ -506,9 +506,50 @@ fn shipped_goblin_blueprint_reproduces_the_acceptance_fixture() {
             ("accuracy".to_string(), 8),
             ("defense".to_string(), 12),
             ("dodge".to_string(), 8),
+            ("healing".to_string(), 88), // 100 + 3*(6-10)
             ("max_hp".to_string(), 34),
             ("speed".to_string(), 106), // 100 + 2*(13 - 10) — Agility, not a flat 100
         ]),
         "the shipped goblin is the acceptance goblin"
+    );
+}
+
+/// `Derived.healing` is the Will factor as an integer percent:
+/// `100 + heal_will_pct * (Will - 10)` with the tuning table's `heal_will_pct`.
+#[test]
+fn derived_healing_follows_the_will_factor() {
+    let (world, _tiles, broker, bridge) = load_real_content(Path::new(MODS));
+    let (mut sim, _player, _goblin) = demo_sim(&world, broker, bridge);
+    let e = sim
+        .spawn_blueprint_console(&world, "Player", Some((4, 4)))
+        .expect("spawn fixture");
+    let set_will = |sim: &mut Sim, will: i64| {
+        sim.set_part_console(
+            e,
+            PART_ATTRIBUTES,
+            &BTreeMap::from([
+                ("might".to_string(), 10),
+                ("agility".to_string(), 10),
+                ("toughness".to_string(), 12),
+                ("will".to_string(), will),
+                ("intellect".to_string(), 10),
+            ]),
+        )
+        .expect("set attributes");
+    };
+
+    set_will(&mut sim, 13);
+    assert_eq!(
+        derived_map(&sim, e)["healing"],
+        109,
+        "Will 13: 100 + 3*(13-10)"
+    );
+    set_will(&mut sim, 10);
+    assert_eq!(derived_map(&sim, e)["healing"], 100, "Will 10 is neutral");
+    set_will(&mut sim, 1);
+    assert_eq!(
+        derived_map(&sim, e)["healing"],
+        73,
+        "Will 1: 100 + 3*(1-10)"
     );
 }

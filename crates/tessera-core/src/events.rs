@@ -694,6 +694,63 @@ impl Event for TakeDamage {
     }
 }
 
+/// Healing requested on `target`. `amount` is the requested restore on entry
+/// and becomes the **applied** amount after the native heal applicator runs:
+/// the applicator clamps the heal at the target's maximum HP (the overflow is
+/// discarded, never carried over) and rewrites `amount` to what was actually
+/// restored, so observers and script handlers registered after it read the
+/// applied value. Negative amounts are rejected at the boundary — damage never
+/// travels through this event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Healed {
+    pub target: Entity,
+    pub amount: i32,
+}
+
+impl Healed {
+    /// A heal request for `amount` HP on `target`.
+    pub fn new(target: Entity, amount: i32) -> Self {
+        Self { target, amount }
+    }
+}
+
+impl Event for Healed {
+    const NAME: &'static str = "Healed";
+
+    fn entity(&self) -> Entity {
+        self.target
+    }
+
+    fn validate(&self) -> Result<(), EventError> {
+        if self.amount < 0 {
+            return Err(EventError::InvalidPayload {
+                name: Self::NAME,
+                msg: format!("negative amount {}", self.amount),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Fired when a live ward pool absorbs part or all of an incoming hit, before
+/// HP is reduced. `absorbed` is the amount the pool consumed and `remaining`
+/// is what is left after absorption (`0` when the pool is exhausted and its
+/// status instance has been removed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WardAbsorbed {
+    pub target: Entity,
+    pub absorbed: i32,
+    pub remaining: i32,
+}
+
+impl Event for WardAbsorbed {
+    const NAME: &'static str = "WardAbsorbed";
+
+    fn entity(&self) -> Entity {
+        self.target
+    }
+}
+
 /// Internal event: the start of an actor's turn. **Reserved** for the turn
 /// scheduler; dispatched by it, observed for AI/renderer hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

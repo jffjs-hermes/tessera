@@ -738,12 +738,13 @@ fn derived_payload_validates_keys_on_load() {
     // (a) every computed stat name loads and is carried through
     let d: Derived =
             parse_derived(
-                r#"{ values = { max_hp = 100, accuracy = 80, dodge = 10, ac = 2, defense = 3, speed = 20 } }"#,
+                r#"{ values = { max_hp = 100, accuracy = 80, dodge = 10, ac = 2, defense = 3, speed = 20, healing = 109 } }"#,
             )
                 .unwrap();
     assert_eq!(d.values["max_hp"], 100);
     assert_eq!(d.values["speed"], 20);
-    assert_eq!(d.values.len(), 6);
+    assert_eq!(d.values["healing"], 109);
+    assert_eq!(d.values.len(), 7);
 
     // an absent/empty table is a valid empty cache
     let d: Derived = parse_derived(r#"{}"#).unwrap();
@@ -758,12 +759,7 @@ fn derived_payload_validates_keys_on_load() {
 
     // (c) reserved-not-computed names are real stat names, but the cache
     // may not carry them yet — also fail closed
-    for (key, value) in [
-        ("damage_dealt", 12i64),
-        ("damage_taken", 3),
-        ("healing", 4),
-        ("block", 1),
-    ] {
+    for (key, value) in [("damage_dealt", 12i64), ("damage_taken", 3), ("block", 1)] {
         let text = parse_derived(&format!("{{ values = {{ {key} = {value} }} }}"))
             .unwrap_err()
             .to_string();
@@ -1208,4 +1204,128 @@ fn live_hp_floor_tracks_the_status_store() {
 /// The authored HP-floor payload: one control key, no stat entries.
 fn floor_one() -> Modifiers {
     toml_parse(r#"{ hp_floor = 1 }"#)
+}
+
+// ------------------------------------------------------------------
+// Heal clamp
+// ------------------------------------------------------------------
+
+#[test]
+fn heal_applied_clamps_at_max_and_discards_overheal() {
+    // Partial heal below the cap applies in full.
+    assert_eq!(heal_applied(30, 10, 48), 10);
+    // Reaching the cap exactly applies exactly.
+    assert_eq!(heal_applied(40, 8, 48), 8);
+    // Overheal keeps only the room to the cap; the overflow is discarded.
+    assert_eq!(heal_applied(40, 20, 48), 8);
+    // A full-health target gains nothing.
+    assert_eq!(heal_applied(48, 20, 48), 0);
+    // A cap below the current HP leaves no room: a heal never lowers HP.
+    assert_eq!(heal_applied(50, 20, 48), 0);
+}
+
+#[test]
+fn heal_applied_is_never_negative_and_never_revives() {
+    // No negative healing: a non-positive request applies nothing.
+    assert_eq!(heal_applied(10, 0, 48), 0);
+    assert_eq!(heal_applied(10, -5, 48), 0);
+    // A dead target stays dead.
+    assert_eq!(heal_applied(0, 20, 48), 0);
+    assert_eq!(heal_applied(-3, 20, 48), 0);
+    // Extreme values saturate rather than overflow.
+    assert_eq!(heal_applied(1, i32::MAX, i32::MAX), i32::MAX - 1);
+}
+
+// ------------------------------------------------------------------
+// Ward absorb pool
+// ------------------------------------------------------------------
+
+fn ward_store(pool: i64, duration: i64) -> StatusEffects {
+    let mut store = StatusEffects::new();
+    store.apply_counting(
+        "Status_Warded",
+        duration,
+        Stacking::Refresh,
+        &[WARD_TAG.to_string()],
+        Modifiers::default(),
+        0,
+        pool,
+    );
+    store
+}
+
+#[test]
+fn ward_absorbs_before_pool_runs_out_and_is_removed_on_exhaustion() {
+    let mut store = ward_store(8, 800);
+    assert_eq!(store.value("Status_Warded"), 8);
+
+    // Partial absorption: pool pays the whole hit and keeps the remainder.
+    let first = store.absorb_ward(5).expect("ward absorbs");
+    assert_eq!(
+        (first.absorbed, first.remaining, first.exhausted),
+        (5, 3, false)
+    );
+    assert_eq!(store.value("Status_Warded"), 3);
+    assert!(store.has("Status_Warded"));
+
+    // The next hit exceeds the pool: the pool pays what it has, runs dry, and
+    // its instance is removed.
+    let second = store.absorb_ward(10).expect("ward absorbs");
+    assert_eq!(
+        (second.absorbed, second.remaining, second.exhausted),
+        (3, 0, true)
+    );
+    assert_eq!(second.status, "Status_Warded");
+    assert!(!store.has("Status_Warded"));
+    assert!(
+        store.absorb_ward(5).is_none(),
+        "an empty store absorbs nothing"
+    );
+}
+
+#[test]
+fn absorb_ward_ignores_non_positive_amounts_and_untagged_statuses() {
+    let mut store = StatusEffects::new();
+    store.apply_counting(
+        "Status_Chilled",
+        500,
+        Stacking::Refresh,
+        &[],
+        Modifiers::default(),
+        0,
+        50,
+    );
+    assert!(
+        store.absorb_ward(10).is_none(),
+        "an untagged status's payload is not a ward pool"
+    );
+    assert_eq!(store.value("Status_Chilled"), 50);
+
+    let mut ward = ward_store(4, 800);
+    assert!(ward.absorb_ward(0).is_none());
+    assert!(ward.absorb_ward(-3).is_none());
+    assert_eq!(ward.value("Status_Warded"), 4, "no deduction without a hit");
+}
+
+#[test]
+fn ward_recast_refreshes_the_duration_and_resets_the_pool() {
+    let mut store = ward_store(8, 800);
+    assert!(store.absorb_ward(6).is_some());
+    assert_eq!(store.value("Status_Warded"), 2);
+
+    // Recast while live: duration back to the declared window, pool to the
+    // newly supplied value, still one instance.
+    let (outcome, _) = store.apply_counting(
+        "Status_Warded",
+        800,
+        Stacking::Refresh,
+        &[WARD_TAG.to_string()],
+        Modifiers::default(),
+        0,
+        8,
+    );
+    assert_eq!(outcome, ApplyOutcome::Refreshed);
+    assert_eq!(store.instances("Status_Warded").len(), 1);
+    assert_eq!(store.value("Status_Warded"), 8);
+    assert_eq!(store.instances("Status_Warded")[0].duration_remaining, 800);
 }

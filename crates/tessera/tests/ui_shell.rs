@@ -205,13 +205,16 @@ fn the_snapshot_projects_the_player_parts() {
     assert_eq!(snap.player.max_hp, snap.player.derived("max_hp"));
     assert_eq!(snap.player.level, 1);
     assert_eq!((snap.player.x, snap.player.y), (1, 1));
-    // The six computed stats are all projected, in canonical order.
+    // The computed stats are all projected, in canonical order.
     let keys: Vec<&str> = snap.player.derived.iter().map(|(k, _)| *k).collect();
     assert_eq!(
         keys,
-        vec!["max_hp", "accuracy", "dodge", "ac", "defense", "speed"]
+        vec![
+            "max_hp", "accuracy", "dodge", "ac", "defense", "speed", "healing"
+        ]
     );
     assert!(snap.player.derived("speed") > 0, "speed is computed");
+    assert!(snap.player.derived("healing") > 0, "healing is computed");
     // A pristine session has no statuses, no wind-up and an empty turn clock.
     assert!(snap.statuses.is_empty());
     assert!(snap.windup.is_none());

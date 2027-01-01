@@ -74,3 +74,12 @@ parts.Status = { name = "Challenged", duration = 800, stacking = "refresh", tags
 inherits = "Status"
 parts.Status    = { name = "Last Stand", duration = 500, stacking = "refresh", tags = ["buff"] }
 parts.Modifiers = { hp_floor = 1 }
+
+# Warded: the absorb pool. The instance's `value` is the remaining absorb
+# amount: incoming damage drains the pool before HP is reduced (under the
+# `ward` tag), and an exhausted pool removes the instance. Recasting while a
+# live instance exists refreshes the duration and resets the pool to the newly
+# supplied value. A self-buff, so Toughness never shortens it.
+[Status_Warded]
+inherits = "Status"
+parts.Status = { name = "Warded", duration = 800, stacking = "refresh", tags = ["buff", "ward"] }

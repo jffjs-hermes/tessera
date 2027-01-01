@@ -11,9 +11,9 @@ use crate::stats::{Attributes, PART_ATTRIBUTES};
 
 use super::modifiers::Modifiers;
 use super::types::{
-    Abilities, INDEPENDENT_CAP, MarkBonus, PART_ABILITIES, PART_MARK_BONUS, PART_STATUS_EFFECTS,
-    STATUS_CHANCE_MAX, STATUS_CHANCE_MIN, STATUS_PER_PT_DEFAULT, STATUS_PER_PT_KEY,
-    TOUGHNESS_SHORTEN_PER_PT, parse_part,
+    Abilities, Derived, INDEPENDENT_CAP, MarkBonus, PART_ABILITIES, PART_DERIVED, PART_MARK_BONUS,
+    PART_STATUS_EFFECTS, STATUS_CHANCE_MAX, STATUS_CHANCE_MIN, STATUS_PER_PT_DEFAULT,
+    STATUS_PER_PT_KEY, TOUGHNESS_SHORTEN_PER_PT, parse_part,
 };
 
 // ---------------------------------------------------------------------------
@@ -45,6 +45,22 @@ pub struct StatusInstance {
 
 fn one_stack() -> i64 {
     1
+}
+
+/// The tag that marks a status instance as an absorb-pool ward: incoming
+/// damage consumes the instance's `value` pool before HP is reduced, and the
+/// pool's exhaustion removes the instance.
+pub const WARD_TAG: &str = "ward";
+
+/// What one [`StatusEffects::absorb_ward`] call did: the pool's status id,
+/// the amount absorbed, the remaining pool, and whether the arm ran dry (the
+/// instance was removed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WardAbsorb {
+    pub status: String,
+    pub absorbed: i64,
+    pub remaining: i64,
+    pub exhausted: bool,
 }
 
 /// What one [`StatusEffects::apply`] call did.
@@ -127,6 +143,10 @@ impl StatusEffects {
             Stacking::Refresh => {
                 if let Some(first) = entry.first_mut() {
                     first.duration_remaining = duration;
+                    // A recast resets the pool payload too, so a refreshed
+                    // absorb pool starts at the newly supplied value and a
+                    // re-applied mark names its new owner.
+                    first.value = value;
                     bump(first);
                     return (ApplyOutcome::Refreshed, first.stacks);
                 }
@@ -195,6 +215,47 @@ impl StatusEffects {
     /// The payload value of a status's first instance (`0` when absent).
     pub fn value(&self, status: &str) -> i64 {
         self.instances(status).first().map_or(0, |i| i.value)
+    }
+
+    /// Consume up to `amount` from the first live ward-tagged instance, in
+    /// deterministic order (status id sorted, then application order). The
+    /// instance's `value` is its absorb pool: the pool pays `min(pool, amount)`,
+    /// its `value` drops by that absorbed amount, and a pool reaching zero is
+    /// removed from the store (its status id is returned with `exhausted`).
+    /// `None` when nothing absorbs (no live ward, a zero pool, or a
+    /// non-positive amount).
+    pub fn absorb_ward(&mut self, amount: i64) -> Option<WardAbsorb> {
+        if amount <= 0 {
+            return None;
+        }
+        let mut found: Option<(String, usize)> = None;
+        for (status, instances) in &self.applied {
+            if let Some(index) = instances
+                .iter()
+                .position(|i| i.tags.iter().any(|t| t == WARD_TAG) && i.value > 0)
+            {
+                found = Some((status.clone(), index));
+                break;
+            }
+        }
+        let (status, index) = found?;
+        let instances = self.applied.get_mut(&status)?;
+        let absorbed = instances[index].value.min(amount);
+        instances[index].value -= absorbed;
+        let remaining = instances[index].value;
+        let exhausted = remaining <= 0;
+        if exhausted {
+            instances.remove(index);
+        }
+        if instances.is_empty() {
+            self.applied.remove(&status);
+        }
+        Some(WardAbsorb {
+            status,
+            absorbed,
+            remaining,
+            exhausted,
+        })
     }
 
     /// The total live stack count across every instance (deterministic sum).
@@ -450,6 +511,16 @@ pub fn hp_floor(ctx: &SimContext, entity: Entity) -> i64 {
         .map_or(0, |store| store.hp_floor())
 }
 
+/// The cached `Derived.max_hp` for `entity`, when the rules script has written
+/// the cache. `None` means no maximum HP is declared for the entity (the heal
+/// applicator fails closed on it: nothing is applied).
+pub fn max_hp(ctx: &SimContext, entity: Entity) -> Option<i32> {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    let derived = broker.typed_part::<Derived>(entity, &PartTypeId::new(PART_DERIVED))?;
+    let value = *derived.values.get("max_hp")?;
+    Some(i32::try_from(value).unwrap_or(i32::MAX))
+}
+
 /// The HP a damage hit leaves behind, with the live `hp_floor` applied.
 ///
 /// The damage result is first clamped at zero (a hit can never drive HP
@@ -468,6 +539,20 @@ pub fn hp_after_damage(hp: i32, amount: i32, floor: i64) -> i32 {
     let after = hp.saturating_sub(amount).max(0);
     let floor = floor.clamp(0, i64::from(hp)) as i32;
     after.max(floor)
+}
+
+/// The applied portion of a heal: `amount` clamped to the room between `hp`
+/// and `max_hp`, never negative and never applied to a target at or below zero
+/// HP (healing never revives — a dead actor stays dead). A `max_hp` below the
+/// current `hp` leaves no room, so a heal never lowers HP. The caller adds the
+/// returned amount to `hp`; the discarded overflow is dropped, never banked.
+pub fn heal_applied(hp: i32, amount: i32, max_hp: i32) -> i32 {
+    if hp <= 0 || amount <= 0 {
+        return 0;
+    }
+    let ceiling = i64::from(max_hp).max(i64::from(hp));
+    let room = ceiling - i64::from(hp);
+    i32::try_from(i64::from(amount).min(room.max(0))).unwrap_or(i32::MAX)
 }
 
 /// Whether `entity` carries a live status instance tagged `tag`. The

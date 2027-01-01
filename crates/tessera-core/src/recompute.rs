@@ -36,11 +36,12 @@ pub fn invariant_clamp(stat: DerivedStat, value: i64) -> i64 {
         DerivedStat::Accuracy | DerivedStat::Dodge | DerivedStat::Ac | DerivedStat::Defense => {
             value.max(0)
         }
-        // Reserved-and-uncomputed stats never reach the finalize seam in stats.
-        DerivedStat::DamageDealt
-        | DerivedStat::DamageTaken
-        | DerivedStat::Healing
-        | DerivedStat::Block => value,
+        // `healing` is a percent factor, floored at zero so a modifier stack
+        // can never invert a heal into damage; its base is written by the
+        // rules script from the Will scaling key.
+        DerivedStat::Healing => value.max(0),
+        // Reserved-and-uncomputed stats never reach the finalize seam.
+        DerivedStat::DamageDealt | DerivedStat::DamageTaken | DerivedStat::Block => value,
     }
 }
 
