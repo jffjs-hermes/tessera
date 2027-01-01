@@ -450,6 +450,26 @@ pub fn hp_floor(ctx: &SimContext, entity: Entity) -> i64 {
         .map_or(0, |store| store.hp_floor())
 }
 
+/// The HP a damage hit leaves behind, with the live `hp_floor` applied.
+///
+/// The damage result is first clamped at zero (a hit can never drive HP
+/// negative), then raised to `floor` — the clamp the floor status wants, and
+/// the reason a lethal hit cannot kill while the floor is live. Two guards keep
+/// the floor from doing anything but holding an actor up:
+///
+/// - a target already at zero HP stays at zero, so the floor never revives a
+///   dead actor;
+/// - the floor is capped at the pre-damage HP, so a floor authored above the
+///   actor's current HP cannot turn incoming damage into healing.
+pub fn hp_after_damage(hp: i32, amount: i32, floor: i64) -> i32 {
+    if hp <= 0 {
+        return hp.max(0);
+    }
+    let after = hp.saturating_sub(amount).max(0);
+    let floor = floor.clamp(0, i64::from(hp)) as i32;
+    after.max(floor)
+}
+
 /// Whether `entity` carries a live status instance tagged `tag`. The
 /// tag-driven native seams (`block_double`, `no_move`, `no_push`) read this;
 /// a missing store is simply "no tag".

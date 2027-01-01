@@ -597,6 +597,13 @@ pub(super) fn install_recompute_derived(
 /// always reduces `Health.hp` by its amount. The base hit is the native half
 /// of the Zapper demo's damage; the scripted zap (LATE) stacks on top.
 ///
+/// The applicator applies the live HP floor (a `hp_floor` status modifier, the
+/// "cannot be killed" state) after the damage is computed: HP lands on
+/// `max(damage result, floor)`, so a lethal hit leaves the target standing at
+/// the floor instead of zero. The floor never revives an already-dead target
+/// and never heals — [`tessera_core::effects::hp_after_damage`] owns those
+/// guards.
+///
 /// When a `TakeDamage` clamps `hp` to zero, the native applicator dispatches
 /// the reserved [`Death`] event exactly once: the "was_alive" guard means a
 /// second hit on an already-dead entity (`hp == 0` at entry) does not re-emit.
@@ -605,12 +612,19 @@ fn install_base_combat(
     tuning: tessera_core::combat::CombatTuning,
     library: Option<Arc<RwLock<tessera_core::blueprints::BlueprintLibrary>>>,
 ) {
-    use tessera_core::events::{Death, Health, PART_HEALTH};
     // The ordered attack pipeline: `Attack` legality (EARLY) and resolution
     // (NORMAL) — hit, block, damage rolls on the named combat stream. The
     // library lets the resolution read declarative parts (a mark bonus).
     tessera_core::combat::install_combat_with_library(ctx, tuning, library);
-    // TakeDamage applicator: the actual native damage the base hit inflicts.
+    install_damage_applicator(ctx);
+}
+
+/// Register the native `TakeDamage` applicator: decrement `Health.hp` by the
+/// damage, hold the result at the target's live HP floor, and emit [`Death`]
+/// once when the result is zero.
+fn install_damage_applicator(ctx: &mut SimContext) {
+    use tessera_core::effects::{hp_after_damage, hp_floor};
+    use tessera_core::events::{Death, Health, PART_HEALTH};
     ctx.register::<TakeDamage>(NORMAL, |ctx, ev| {
         let mut reduce = false;
         {
@@ -622,29 +636,191 @@ fn install_base_combat(
             }
         }
         if reduce {
-            if let Some(h) = ctx
-                .broker
-                .write()
-                .unwrap_or_else(|p| p.into_inner())
-                .typed_part_mut::<Health>(ev.target, &PART_HEALTH.into())
-            {
-                h.hp = (h.hp - ev.amount).max(0);
-            }
+            // Read the live floor before taking the write borrow: the status
+            // store and the health part share one broker lock.
+            let floor = hp_floor(ctx, ev.target);
+            let after = {
+                let mut b = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+                match b.typed_part_mut::<Health>(ev.target, &PART_HEALTH.into()) {
+                    Some(h) => {
+                        h.hp = hp_after_damage(h.hp, ev.amount, floor);
+                        h.hp
+                    }
+                    None => 0,
+                }
+            };
             // Emit Death exactly once at hp zero. This is a nested dispatch of
             // a *different* event type, so the bus's re-entrancy control does
             // not reject it; a second reducing hit on an already-dead entity
-            // never reaches here (reduce requires hp > 0 at entry).
-            let dead = ctx
-                .broker
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .typed_part::<Health>(ev.target, &PART_HEALTH.into())
-                .map(|h| h.hp == 0)
-                .unwrap_or(false);
-            if dead {
+            // never reaches here (reduce requires hp > 0 at entry). A live
+            // floor keeps the result above zero, so Death waits for expiry.
+            if after == 0 {
                 let _ = ctx.dispatch(Death { target: ev.target });
             }
         }
         HandlerAction::Continue
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use hecs::Entity;
+
+    use tessera_core::ecs::{EntityBroker, Part};
+    use tessera_core::effects::{
+        Modifiers, PART_STATUS_EFFECTS, StatusEffects, elapse_statuses, hp_floor,
+    };
+    use tessera_core::events::{
+        DamageSource, Death, Health, LATE, PART_HEALTH, SimContext, TakeDamage,
+    };
+    use tessera_core::kinds::Stacking;
+    use tessera_core::rng::SimRng;
+    use tessera_core::zone::Zone;
+
+    use super::install_damage_applicator;
+
+    /// The authored HP-floor payload: one control key, no stat entries.
+    fn floor_one() -> Modifiers {
+        let text = "payload = { hp_floor = 1 }";
+        let value: toml::Value = toml::from_str(text).expect("floor payload parses");
+        value
+            .get("payload")
+            .expect("payload key")
+            .clone()
+            .try_into()
+            .expect("modifiers from payload")
+    }
+
+    /// A context carrying one damage target plus the native applicator, the
+    /// live status store, and a `Death` counter.
+    struct Harness {
+        ctx: SimContext,
+        target: Entity,
+        deaths: Arc<Mutex<u32>>,
+    }
+
+    impl Harness {
+        /// A target with `hp` HP and, when `floor_ticks` is set, one live
+        /// status carrying the `hp_floor` control key for that many ticks.
+        fn new(hp: i32, floor_ticks: Option<i64>) -> Self {
+            let mut broker = EntityBroker::new();
+            let target = broker.spawn();
+            broker
+                .insert_part(
+                    target,
+                    PART_HEALTH,
+                    Box::new(Health { hp }) as Box<dyn Part>,
+                )
+                .expect("health part");
+            if let Some(duration) = floor_ticks {
+                let mut store = StatusEffects::new();
+                store.apply(
+                    "Status_Floor",
+                    duration,
+                    Stacking::Refresh,
+                    &[],
+                    floor_one(),
+                );
+                broker
+                    .insert_part(target, PART_STATUS_EFFECTS, Box::new(store))
+                    .expect("status store");
+            }
+            let mut ctx = SimContext::new(broker, Zone::default(), SimRng::from_seed(7));
+            install_damage_applicator(&mut ctx);
+            let deaths = Arc::new(Mutex::new(0));
+            let sink = deaths.clone();
+            ctx.register_observer::<Death>(LATE, move |_ctx, _ev: &Death| {
+                *sink.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+            });
+            Self {
+                ctx,
+                target,
+                deaths,
+            }
+        }
+
+        fn hit(&mut self, amount: i32) {
+            self.ctx
+                .dispatch(TakeDamage::generic(
+                    self.target,
+                    amount,
+                    DamageSource::Attack,
+                ))
+                .expect("damage dispatch");
+        }
+
+        fn hp(&self) -> i32 {
+            let b = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            b.typed_part::<Health>(self.target, &PART_HEALTH.into())
+                .expect("health part")
+                .hp
+        }
+
+        fn deaths(&self) -> u32 {
+            *self.deaths.lock().unwrap_or_else(|p| p.into_inner())
+        }
+    }
+
+    #[test]
+    fn a_lethal_hit_stops_at_the_live_floor_without_a_death() {
+        let mut h = Harness::new(10, Some(500));
+        // The floor is live, and reads as such.
+        assert_eq!(hp_floor(&h.ctx, h.target), 1);
+
+        // A non-lethal hit is untouched by the floor.
+        h.hit(4);
+        assert_eq!(h.hp(), 6, "damage that leaves more than the floor stands");
+        assert_eq!(h.deaths(), 0);
+
+        // A guaranteed-lethal hit lands on the floor instead of zero: the
+        // target is alive, one HP left, and no Death was dispatched.
+        h.hit(500);
+        assert_eq!(h.hp(), 1, "the floor clamps a lethal hit to one HP");
+        assert_eq!(h.deaths(), 0, "no Death while the floor holds");
+        assert!(
+            h.ctx
+                .broker
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_alive(h.target),
+            "the target survives a lethal hit under the floor"
+        );
+    }
+
+    #[test]
+    fn an_expired_floor_lets_the_lethal_hit_kill_once() {
+        let mut h = Harness::new(10, Some(20));
+        h.hit(500);
+        assert_eq!(h.hp(), 1, "held by the live floor");
+
+        // Expiry drops the floor: the status store is empty and reports none.
+        assert_eq!(
+            elapse_statuses(&mut h.ctx, h.target, 20),
+            vec!["Status_Floor"]
+        );
+        assert_eq!(hp_floor(&h.ctx, h.target), 0, "the floor is gone");
+
+        h.hit(500);
+        assert_eq!(h.hp(), 0, "the lethal hit kills again");
+        assert_eq!(h.deaths(), 1, "Death dispatches exactly once");
+
+        // A further hit on the dead target neither re-emits Death nor moves HP
+        // upward (the floor never resurrects).
+        h.hit(500);
+        assert_eq!(h.hp(), 0, "a dead target stays dead");
+        assert_eq!(h.deaths(), 1, "no second Death");
+    }
+
+    #[test]
+    fn without_a_floor_a_lethal_hit_kills_once() {
+        let mut h = Harness::new(10, None);
+        assert_eq!(hp_floor(&h.ctx, h.target), 0);
+        h.hit(500);
+        assert_eq!(h.hp(), 0);
+        assert_eq!(h.deaths(), 1);
+        h.hit(1);
+        assert_eq!(h.deaths(), 1, "a hit on a dead target emits no Death");
+    }
 }

@@ -1150,3 +1150,62 @@ fn permanent_marker_never_elapses() {
     }
     assert!(store_of(&ctx, target).has("Status_Marker"));
 }
+
+// ------------------------------------------------------------------
+// HP floor damage clamp
+// ------------------------------------------------------------------
+
+#[test]
+fn hp_floor_applies_after_the_damage_result() {
+    // No floor: a plain subtraction, clamped at zero.
+    assert_eq!(hp_after_damage(10, 4, 0), 6);
+    assert_eq!(hp_after_damage(10, 10, 0), 0);
+    assert_eq!(hp_after_damage(10, 900, 0), 0, "no negative HP");
+
+    // A live floor only lifts a result that the damage drove to (or below)
+    // the floor; damage that already leaves more HP is untouched.
+    assert_eq!(hp_after_damage(10, 4, 1), 6);
+    assert_eq!(hp_after_damage(10, 9, 1), 1);
+    assert_eq!(hp_after_damage(10, 10, 1), 1, "a lethal hit stops at 1");
+    assert_eq!(hp_after_damage(1, 50, 1), 1, "the floor holds at one HP");
+}
+
+#[test]
+fn hp_floor_never_revives_and_never_heals() {
+    // A target already at zero stays dead: the floor is not a resurrection.
+    assert_eq!(hp_after_damage(0, 5, 1), 0);
+    // The floor is capped at the pre-damage HP, so a floor authored above the
+    // current HP cannot turn incoming damage into a heal.
+    assert_eq!(hp_after_damage(2, 5, 10), 2);
+    // A hit on an already-dead, negative-HP target normalizes to zero.
+    assert_eq!(hp_after_damage(-3, 5, 1), 0);
+    // Extreme amounts saturate instead of overflowing.
+    assert_eq!(hp_after_damage(i32::MAX, i32::MAX, 1), 1);
+}
+
+#[test]
+fn live_hp_floor_tracks_the_status_store() {
+    let mut ctx = effects_context();
+    let target = spawn(&mut ctx);
+    assert_eq!(hp_floor(&ctx, target), 0, "no store, no floor");
+    {
+        let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+        let mut store = StatusEffects::new();
+        store.apply("Status_LastStand", 100, Stacking::Refresh, &[], floor_one());
+        broker
+            .insert_part(target, PART_STATUS_EFFECTS, Box::new(store))
+            .unwrap();
+    }
+    assert_eq!(hp_floor(&ctx, target), 1);
+    // Expiry drops the floor, so the next lethal hit is lethal again.
+    assert_eq!(
+        elapse_statuses(&mut ctx, target, 100),
+        vec!["Status_LastStand"]
+    );
+    assert_eq!(hp_floor(&ctx, target), 0);
+}
+
+/// The authored HP-floor payload: one control key, no stat entries.
+fn floor_one() -> Modifiers {
+    toml_parse(r#"{ hp_floor = 1 }"#)
+}
