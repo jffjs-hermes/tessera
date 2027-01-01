@@ -13,7 +13,7 @@ and demo) and M7 (saves and tooling) complete, and S0 (schema spike: typed tunin
 effects/status lifecycle, Shield Bash vertical slice) shipped. S1 (stats and derived values),
 S2 (melee combat, gear, and Knight, including the phase-1 sim harness), S3 (Knight
 abilities/statuses, wind-ups, and the phase-2 harness), S4 (progression, character
-builds, save migration, and deterministic replay), and S4b (native world-rendered
+builds, save format v5 (fail-closed rejection of older versions pre-release), and deterministic replay), and S4b (native world-rendered
 game UI shell), and M8 (native field of view, visible rendering, and FOV-based detection)
 are complete; S5–S6 remain planned per the roadmap.
 
@@ -131,13 +131,14 @@ cargo run -p tessera --example progression_replay_trace --quiet
 ```
 
 The tests cover the level-5 Knight budget (16 available, 12 spent, 4 remaining),
-teacher/tome caps, v5 save migration and byte-identical replay. The trace prints
+teacher/tome caps, v5 save/load round-trips (older versions fail closed as
+`UnsupportedVersion`), and byte-identical replay. The trace prints
 `before save`, `after load`, and `replayed from scratch` sections; each shows the
 same level/ranks, and `tile creature.knight at (2,2)` confirms the renderable state
 survived the round trip. The command exits with `PASS: save -> load and replay
-produce the identical progression/build trace`. The console remains the human
-The interactive game surface is native world-rendered UI; egui remains limited to the
-development console and read-only inspector.
+produce the identical progression/build trace`. The interactive game surface is
+native world-rendered UI; egui remains limited to the development console and
+read-only inspector.
 
 ## M8 field-of-view demo
 
@@ -187,7 +188,8 @@ The goblin's AI and death/respawn policy live in `data/base/scripts/goblin_ai.lu
 - if the goblin kills you, you respawn at the zone's start tile.
 
 `--headless <n>` exercises the same sim and prints the goblin's event log too.
-No field of view: the whole cave is visible by design.
+With M8 complete, player rendering and AI detection are gated by native
+recursive-shadowcasting field of view (`tessera_core::fov::visible_cells`).
 
 While it runs, edit `data/base/tiles/ascii.toml` (e.g. change the `creature.player`
 glyph or color) and the window updates immediately. A malformed edit logs a warning
@@ -200,9 +202,11 @@ Mesa's llvmpipe works.
 
 | Crate | Purpose |
 |---|---|
-| `tessera-core` | Windowless engine data: VFS, seeded RNG, tile registry, map |
-| `tessera-render` | wgpu instanced-quad cell renderer + glyph atlas |
-| `tessera` | Binary: window, input, hot reload |
+| `tessera-core` | Windowless engine core: ECS + dynamic parts, blueprints, events, scheduler, zones/FOV/path, VFS, seeded RNG, tile registry, saves |
+| `tessera-script` | Sandboxed Luau runtime (`mlua`), instruction budget, `engine.*` bindings |
+| `tessera-mods` | Mod discovery, manifests, dependency/load order, patch application over `Vfs` |
+| `tessera-render` | wgpu instanced-quad cell renderer, glyph atlas, dual world/UI profiles |
+| `tessera` | Binary + harness library: sim, script bridge, native UI shell, window/input/hot reload, optional `egui` devtools |
 
 Content lives in `data/base/`, which is meant to use the same format as mods.
 
