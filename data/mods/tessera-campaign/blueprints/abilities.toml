@@ -250,3 +250,65 @@ inherits = "Ability"
 parts.Ability = { name = "Dirty Trick", kind = "active", target = "adjacent", tags = ["goblin", "dirty"] }
 parts.Charges = { max = 0, recharge = 0, cooldown = 1200 }
 parts.Effect  = { applies = ["Status_Blinded"], push = 0, potency = 70, script = "" }
+
+# ---------------------------------------------------------------------------
+# Divine
+# ---------------------------------------------------------------------------
+#
+# Every divine magnitude is content, never an engine constant: the heal verb is
+# a percent of the target's maximum HP (`heal_pct`), the ward pool is a declared
+# base plus the ability's rank-scaled `ward` step (`ward_pool`), and the
+# heal-over-time cadence lives on the status the cast applies.
+
+# Mend: the rank-I Restoration heal. Three charges on a long recharge; the
+# magnitude is a percent of the target's maximum HP, applied through the native
+# heal applicator so the clamp at the maximum and the discard of any overheal
+# stay the engine's business.
+[Ability_Mend]
+inherits = "Ability"
+parts.Ability = { name = "Mend", kind = "active", target = "user", tags = ["restoration", "heal"] }
+parts.Charges = { max = 3, recharge = 2500 }
+parts.Effect  = { applies = [], push = 0, heal_pct = 35, script = "" }
+
+# Warding Light: the rank-I Aegis shield. Two charges; the cast stamps the
+# absorb pool onto the Warded instance, which the native damage applicator
+# drains before HP. Each rank past the granting one widens the pool by one.
+[Ability_WardingLight]
+inherits = "Ability"
+parts.Ability = { name = "Warding Light", kind = "active", target = "user", tags = ["aegis", "ward"] }
+parts.Charges = { max = 2, recharge = 2000 }
+parts.Effect  = { applies = ["Status_Warded"], push = 0, ward_pool = 8, script = "" }
+parts.Scaling = { per_rank = { ward = 1 } }
+
+# Renewal: the rank-III Restoration window. A flat cooldown, no charges. The
+# cast applies Regenerating, whose tick interval and heal percent are the
+# status's own data — the scheduler fires the ticks on absolute game-time
+# boundaries.
+[Ability_Renewal]
+inherits = "Ability"
+parts.Ability = { name = "Renewal", kind = "active", target = "user", tags = ["restoration", "heal", "over_time"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 3500 }
+parts.Effect  = { applies = ["Status_Regenerating"], push = 0, script = "" }
+
+# Blessing: the rank-I Devotion accuracy buff.
+[Ability_Blessing]
+inherits = "Ability"
+parts.Ability = { name = "Blessing", kind = "active", target = "user", tags = ["devotion", "buff"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 3000 }
+parts.Effect  = { applies = ["Status_Blessing"], push = 0, script = "" }
+
+# Smite: the rank-I Radiance strike. A straight ray at a Will-keyed holy
+# range, so it reuses the existing line mode and damage chain.
+[Ability_Smite]
+inherits = "Ability"
+parts.Ability = { name = "Smite", kind = "active", target = { line = { range = 5 } }, tags = ["radiance", "holy", "line"] }
+parts.Charges = { max = 4, recharge = 700 }
+parts.Damage  = { lo = 8, hi = 10, dtype = "holy", stat = "will", mult = 100, acc_bonus = 0 }
+
+# Consecrated Weapon: the rank-III Radiance window. The applied status carries
+# the flat holy damage as a control modifier on the native flat-bonus seam.
+[Ability_ConsecratedWeapon]
+inherits = "Ability"
+parts.Ability = { name = "Consecrated Weapon", kind = "active", target = "user", tags = ["radiance", "holy", "buff"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 1500 }
+parts.Effect  = { applies = ["Status_ConsecratedWeapon"], push = 0, script = "" }

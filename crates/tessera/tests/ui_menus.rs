@@ -398,11 +398,19 @@ fn a_ui_creation_matches_the_console_creation() {
     );
     // Class → race (the Human row) → attribute → create.
     let ctx = ui_harness.step_ctx();
+    let knight_row = ctx
+        .classes
+        .iter()
+        .position(|class| class == "Knight")
+        .expect("the Knight class preset is shipped");
     let human_row = ctx
         .races
         .iter()
         .position(|race| race.name == "Human")
         .expect("the Human race preset is shipped");
+    for _ in 0..knight_row {
+        advance(&mut ui, UiKey::Move(0, 1), &ui_harness); // scroll to Knight
+    }
     advance(&mut ui, UiKey::Confirm, &ui_harness); // class
     for _ in 0..human_row {
         advance(&mut ui, UiKey::Move(0, 1), &ui_harness); // scroll to Human

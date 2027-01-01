@@ -7,16 +7,16 @@ use crate::abilities::AbilityResources;
 use crate::blueprints::BlueprintLibrary;
 use crate::ecs::{EntityBroker, PartError, PartTypeId};
 use crate::events::{
-    ApplyStatus, DamageSource, EventOutcome, HandlerAction, Move, Point, SimContext, StatusApplied,
-    TakeDamage, TileEntry, UseAbility,
+    ApplyStatus, DamageSource, EventOutcome, HandlerAction, Healed, Move, Point, SimContext,
+    StatusApplied, TakeDamage, TileEntry, UseAbility,
 };
 use crate::kinds::{Ability, AbilityTarget, Status};
 use crate::windup::{PART_WINDUP, PendingWindup, WindUp, WindupStarted};
 
 use super::modifiers::Modifiers;
 use super::status::{
-    StatusEffects, application_chance, crit_percent, effective_duration, live_tag, resist_per_pt,
-    resist_value,
+    StatusEffects, application_chance, crit_percent, effective_duration, live_tag, max_hp,
+    resist_per_pt, resist_value, tick_heal_amount,
 };
 use super::types::{
     COMBAT_STREAM_LABEL, ChargeMove, Charges, Effect, PART_ABILITY, PART_CHARGE_MOVE, PART_CHARGES,
@@ -219,6 +219,10 @@ struct AbilityNumbers {
     /// the combat table's `crit_percent` applies on top of `mult`. Structural,
     /// read from the blueprint (never cached), like `has_damage`.
     forced_crit: bool,
+    /// The rank-scaled ward step the rules handler cached (`0` when the
+    /// ability declares no scaling); the applied pool is the effect's declared
+    /// base plus this step.
+    ward: i64,
 }
 
 /// Resolve the effective values for `ability` on `user`. A cache entry wins; a
@@ -250,6 +254,7 @@ fn effective_numbers(
         dtype: String::new(),
         cooldown: 0,
         forced_crit: false,
+        ward: 0,
     };
     if let Some(decl) = declaration {
         numbers.cooldown = decl.cooldown;
@@ -263,6 +268,7 @@ fn effective_numbers(
     if let Some(cache) = cache {
         numbers.cooldown = cache.cooldown;
         numbers.mult = cache.mult_or_default();
+        numbers.ward = cache.ward;
         if numbers.damage.is_some() {
             numbers.damage = Some((cache.lo, cache.hi));
         }
@@ -460,16 +466,38 @@ pub(super) fn resolve_ability_now(
         }
 
         if let Some(eff) = &effect {
+            // The heal verb: a declared percent of the target's cached maximum
+            // HP, at least one point, requested through the native heal
+            // applicator (the single clamp point). A target with no declared
+            // maximum heals nothing.
+            if eff.heal_pct > 0
+                && let Some(cap) = max_hp(ctx, target)
+            {
+                let requested = tick_heal_amount(i64::from(cap), eff.heal_pct);
+                if requested > 0 {
+                    let _ = ctx.dispatch(Healed {
+                        target,
+                        amount: i32::try_from(requested).unwrap_or(i32::MAX),
+                    });
+                }
+            }
+            // The applied instance payload: an absorb pool when the effect
+            // declares one (base plus the ability's rank step), otherwise the
+            // applying entity's id for a self-naming mark.
+            let pool = eff.ward_pool + numbers.ward;
             for status in &eff.applies {
+                let value = if eff.ward_pool > 0 {
+                    pool.max(0)
+                } else if eff.value_self {
+                    i64::try_from(user.to_bits().get()).unwrap_or(i64::MAX)
+                } else {
+                    0
+                };
                 let _ = ctx.dispatch(ApplyStatus {
                     target,
                     status: status.clone(),
                     potency: eff.potency,
-                    value: if eff.value_self {
-                        i64::try_from(user.to_bits().get()).unwrap_or(i64::MAX)
-                    } else {
-                        0
-                    },
+                    value,
                 });
             }
             if eff.push > 0
@@ -655,6 +683,7 @@ pub(super) fn resolve_apply_status(
             modifiers,
             decl.max_stacks,
             ev.value,
+            decl.tick,
         );
         stacks
     };

@@ -441,10 +441,15 @@ impl Scheduler {
 
         // Status durations are absolute game-time windows: elapse every live
         // status store by the clock delta since the previous resolution,
-        // before the turn-start hook and the skip/wind-up seams read it.
+        // before the turn-start hook and the skip/wind-up seams read it. The
+        // heal-over-time ticks owed by that same window fire first, on the
+        // absolute-interval boundaries it crossed, so a regenerating actor
+        // heals for the turns that elapsed before its action resolves.
         let dt = self.clock.saturating_sub(self.status_clock);
+        let from_clock = self.status_clock;
         self.status_clock = self.clock;
         if dt > 0 {
+            crate::effects::tick_regeneration(ctx, from_clock, self.clock);
             crate::effects::elapse_all(ctx, i64::try_from(dt).unwrap_or(i64::MAX));
         }
         ctx.dispatch(ActorTurnStart { actor })?;

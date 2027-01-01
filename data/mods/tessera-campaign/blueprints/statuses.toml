@@ -83,3 +83,29 @@ parts.Modifiers = { hp_floor = 1 }
 [Status_Warded]
 inherits = "Status"
 parts.Status = { name = "Warded", duration = 800, stacking = "refresh", tags = ["buff", "ward"] }
+# Regenerating: the heal-over-time window. `tick` is the heal cadence in
+# game-time units: the scheduler's elapse path fires one tick per absolute
+# clock boundary it crosses, so the cadence is clock-driven and never a frame
+# delta. `heal_percent` is the per-tick magnitude as a percent of the owner's
+# maximum HP (at least one point), and the native heal applicator clamps the
+# result at the maximum — an overheal is discarded, never banked. A self-buff,
+# so Toughness never shortens it.
+[Status_Regenerating]
+inherits = "Status"
+parts.Status    = { name = "Regenerating", duration = 1000, stacking = "refresh", tick = 100, tags = ["buff"] }
+parts.Modifiers = { heal_percent = 4 }
+
+# Blessing: the Devotion accuracy buff. The magnitude is authored here rather
+# than baked into the engine; the tuning pass owns the final number.
+[Status_Blessing]
+inherits = "Status"
+parts.Status    = { name = "Blessing", duration = 2000, stacking = "refresh", tags = ["buff"] }
+parts.Modifiers = { accuracy = 8 }
+
+# Consecrated Weapon: the holy flat-damage window. `damage_flat` is a control
+# modifier on the native flat-bonus seam, so a live instance adds to the
+# owner's melee blows without touching a stat base.
+[Status_ConsecratedWeapon]
+inherits = "Status"
+parts.Status    = { name = "Consecrated Weapon", duration = 1000, stacking = "refresh", tags = ["buff", "holy"] }
+parts.Modifiers = { damage_flat = 4 }

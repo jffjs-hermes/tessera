@@ -679,6 +679,10 @@ pub fn install_combat_with_library(
             ),
             None => 0,
         };
+        // Live status-borne flat damage: a buff status declaring the control
+        // modifier adds to the attacker's blows for its window (a consecrated
+        // weapon). Data-driven like the mark bonus above.
+        damage_flat += crate::effects::live_damage_flat(ctx, ev.attacker);
 
         // BeforeHit: a mutator-phase hook (dodge abilities later) may veto or
         // adjust the chance and the carried flat before any roll is taken.

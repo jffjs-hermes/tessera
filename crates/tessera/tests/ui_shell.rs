@@ -431,6 +431,7 @@ fn the_snapshot_projects_live_status_chips() {
         Default::default(),
         3,
         0,
+        0,
     );
     {
         let mut broker = h.broker.write().unwrap();

@@ -16,3 +16,12 @@ parts.Teacher = { name = "Teacher", tier = "village", skills = [] }
 inherits = "Teacher"
 parts.Render = { tile = "npc.teacher" }
 parts.Teacher = { name = "Blade Master", tier = "master", skills = ["Skill_Blade", "Skill_ShieldCraft", "Skill_Bulwark", "Skill_Chivalry"] }
+
+# The divine trainer. A town-tier master covers the whole divine syllabus up to
+# its tier cap, so every shipped divine ability is reachable through the
+# existing training path: rank I comes from the class kit, rank II and the
+# rank-III windows from this teacher.
+[Teacher_DivineTutor]
+inherits = "Teacher"
+parts.Render = { tile = "npc.divine_tutor" }
+parts.Teacher = { name = "Divine Tutor", tier = "town", skills = ["Skill_Restoration", "Skill_Aegis", "Skill_Radiance", "Skill_Devotion"] }

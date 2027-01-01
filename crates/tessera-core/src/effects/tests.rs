@@ -1136,7 +1136,7 @@ fn permanent_marker_never_elapses() {
     {
         let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
         let mut store = StatusEffects::new();
-        store.apply_counting("Status_Marker", -1, Stacking::Refresh, &[], mods(), 0, 0);
+        store.apply_counting("Status_Marker", -1, Stacking::Refresh, &[], mods(), 0, 0, 0);
         broker
             .insert_part(target, PART_STATUS_EFFECTS, Box::new(store))
             .unwrap();
@@ -1250,6 +1250,7 @@ fn ward_store(pool: i64, duration: i64) -> StatusEffects {
         Modifiers::default(),
         0,
         pool,
+        0,
     );
     store
 }
@@ -1294,6 +1295,7 @@ fn absorb_ward_ignores_non_positive_amounts_and_untagged_statuses() {
         Modifiers::default(),
         0,
         50,
+        0,
     );
     assert!(
         store.absorb_ward(10).is_none(),
@@ -1323,9 +1325,182 @@ fn ward_recast_refreshes_the_duration_and_resets_the_pool() {
         Modifiers::default(),
         0,
         8,
+        0,
     );
     assert_eq!(outcome, ApplyOutcome::Refreshed);
     assert_eq!(store.instances("Status_Warded").len(), 1);
     assert_eq!(store.value("Status_Warded"), 8);
     assert_eq!(store.instances("Status_Warded")[0].duration_remaining, 800);
+}
+
+// ------------------------------------------------------------------
+// Heal-over-time ticks
+// ------------------------------------------------------------------
+
+/// A store carrying one ticking instance: `tick` interval, `percent` of the
+/// maximum HP per tick, in a `duration`-long window.
+fn regenerating_store(tick: i64, percent: i64, duration: i64) -> StatusEffects {
+    let mut store = StatusEffects::new();
+    store.apply_counting(
+        "Status_Regenerating",
+        duration,
+        Stacking::Refresh,
+        &[],
+        toml_parse(&format!("{{ heal_percent = {percent} }}")),
+        0,
+        0,
+        tick,
+    );
+    store
+}
+
+#[test]
+fn tick_boundaries_land_on_absolute_multiples() {
+    // A fresh window ending on a boundary includes it.
+    assert_eq!(tick_boundaries(0, 100, 100), 1);
+    // A window starting on a boundary does not re-fire it.
+    assert_eq!(tick_boundaries(100, 200, 100), 1);
+    assert_eq!(tick_boundaries(100, 100, 100), 0);
+    // A skipped window fires once per boundary crossed, in one pass.
+    assert_eq!(tick_boundaries(0, 350, 100), 3);
+    assert_eq!(tick_boundaries(120, 250, 100), 1);
+    // A partial window that crosses no boundary fires nothing.
+    assert_eq!(tick_boundaries(101, 199, 100), 0);
+    // A status with no interval never ticks.
+    assert_eq!(tick_boundaries(0, 1000, 0), 0);
+    // A caller cannot walk the clock backwards.
+    assert_eq!(tick_boundaries(300, 200, 100), 0);
+}
+
+#[test]
+fn tick_heal_amount_is_a_percent_of_the_maximum_and_never_zero() {
+    assert_eq!(tick_heal_amount(48, 4), 1);
+    assert_eq!(tick_heal_amount(100, 4), 4);
+    assert_eq!(tick_heal_amount(50, 4), 2);
+    // A small pool still restores at least one point.
+    assert_eq!(tick_heal_amount(10, 4), 1);
+    // A non-positive magnitude or pool heals nothing.
+    assert_eq!(tick_heal_amount(48, 0), 0);
+    assert_eq!(tick_heal_amount(0, 4), 0);
+}
+
+#[test]
+fn heal_ticks_report_one_entry_per_live_ticking_instance() {
+    let store = regenerating_store(100, 4, 1000);
+    assert_eq!(
+        store.heal_ticks(0, 100),
+        vec![("Status_Regenerating".to_string(), 4, 1)]
+    );
+    // Three boundaries in one jumped window: three ticks owed at once.
+    assert_eq!(
+        store.heal_ticks(0, 300),
+        vec![("Status_Regenerating".to_string(), 4, 3)]
+    );
+    // A window with no boundary owes nothing.
+    assert!(store.heal_ticks(30, 90).is_empty());
+    // A ticking status with no heal magnitude is skipped entirely.
+    let harm = StatusEffects::new();
+    assert!(harm.heal_ticks(0, 1000).is_empty());
+}
+
+/// Attach a healable body: a live `Health` pool plus the cached maximum HP the
+/// tick magnitude reads.
+fn healable(ctx: &mut SimContext, entity: Entity, hp: i32, max_hp: i64) {
+    ctx.broker
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert_part(
+            entity,
+            crate::events::PART_HEALTH,
+            Box::new(crate::events::Health { hp }),
+        )
+        .unwrap();
+    ctx.broker
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert_part(
+            entity,
+            PART_DERIVED,
+            Box::new(Derived {
+                values: BTreeMap::from([("max_hp".into(), max_hp)]),
+            }),
+        )
+        .unwrap();
+}
+
+fn set_store(ctx: &mut SimContext, entity: Entity, store: StatusEffects) {
+    ctx.broker
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert_part(entity, PART_STATUS_EFFECTS, Box::new(store))
+        .unwrap();
+}
+
+#[test]
+fn tick_regeneration_requests_the_owed_heals_at_the_boundary() {
+    let mut ctx = effects_context();
+    let e = spawn(&mut ctx);
+    healable(&mut ctx, e, 10, 100);
+    set_store(&mut ctx, e, regenerating_store(100, 4, 1000));
+
+    // One boundary: one heal of 4% of a 100-point pool.
+    assert_eq!(tick_regeneration(&mut ctx, 0, 100), 1);
+    // The seam requests the heal; the applicator owns HP. Successive windows
+    // tile the clock, so each boundary is paid exactly once.
+    assert_eq!(tick_regeneration(&mut ctx, 100, 200), 1);
+    // A jumped window owes one request per boundary it crossed.
+    assert_eq!(tick_regeneration(&mut ctx, 200, 500), 3);
+}
+
+#[test]
+fn tick_regeneration_skips_entities_without_a_declared_maximum() {
+    let mut ctx = effects_context();
+    let e = spawn(&mut ctx);
+    set_store(&mut ctx, e, regenerating_store(100, 4, 1000));
+    assert_eq!(
+        tick_regeneration(&mut ctx, 0, 500),
+        0,
+        "no cached maximum HP: nothing is guessed"
+    );
+}
+
+#[test]
+fn tick_regeneration_consumes_no_rng() {
+    let mut ctx = effects_context_seeded(7);
+    let e = spawn(&mut ctx);
+    healable(&mut ctx, e, 10, 100);
+    set_store(&mut ctx, e, regenerating_store(100, 4, 1000));
+
+    // The seed state can only be read by drawing from the same stream, so the
+    // equivalence check is that two identically seeded contexts that differ
+    // only by running the tick seam draw the same next combat value.
+    tick_regeneration(&mut ctx, 0, 1000);
+
+    let mut reference = effects_context_seeded(7);
+    let before = ctx.stream(COMBAT_STREAM_LABEL).below(1000);
+    let after = reference.stream(COMBAT_STREAM_LABEL).below(1000);
+    assert_eq!(before, after, "a tick never shifts a combat draw");
+}
+
+#[test]
+fn a_recast_resnapshots_the_tick_interval() {
+    let mut store = regenerating_store(100, 4, 1000);
+    // Recasting with a longer interval replaces the live cadence.
+    store.apply_counting(
+        "Status_Regenerating",
+        500,
+        Stacking::Refresh,
+        &[],
+        toml_parse("{ heal_percent = 4 }"),
+        0,
+        0,
+        200,
+    );
+    assert_eq!(store.instances("Status_Regenerating").len(), 1);
+    assert_eq!(store.instances("Status_Regenerating")[0].tick, 200);
+    assert_eq!(
+        store.heal_ticks(0, 400),
+        vec![("Status_Regenerating".to_string(), 4, 2)],
+        "the new interval governs the recast window"
+    );
 }

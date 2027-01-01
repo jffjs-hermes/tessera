@@ -153,6 +153,15 @@ pub struct Effect {
     /// (the Challenge mark carries its challenger; policies read it back).
     #[serde(default)]
     pub value_self: bool,
+    /// Restore this percent of each target's maximum HP (at least one point)
+    /// through the native heal applicator; `0` = the ability does not heal.
+    #[serde(default)]
+    pub heal_pct: i64,
+    /// The base absorb pool stamped into the `value` of each applied status
+    /// (the ward shield); the ability's rank-scaled `ward` step is added to
+    /// this base, so both the starting pool and its growth are content data.
+    #[serde(default)]
+    pub ward_pool: i64,
     #[serde(default)]
     pub script: String,
 }

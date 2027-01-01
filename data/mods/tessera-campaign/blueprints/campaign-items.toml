@@ -15,3 +15,44 @@ parts.ItemWeapon = { lo = 2, hi = 5, stat = "agility", hands = 1, reach = 1, cos
 [Item_Tome_Basics]
 parts.Item = { name = "Tome of Basics", slot = "misc", weight = 1, tier = "common", price = 25 }
 parts.Tome = { teaches = "", rank = 0, points = 2 }
+
+# ---------------------------------------------------------------------------
+# Divine kit
+# ---------------------------------------------------------------------------
+#
+# The caster's gear, authored here rather than in the base set so the divine
+# kit can change without restating the martial one. The brigandine set totals
+# AC 6 (jacket 3 + sleeves 2 + boots 1) and 17 worn weight; with the 3-weight
+# mace the kit sits at 20 against a Might-10 threshold of 20, exactly at the
+# armor-load boundary.
+
+# The mace: blunt, Might-keyed, one-handed at reach one.
+[Item_Mace]
+parts.Item = { name = "Mace", slot = "main_hand", weight = 3, tier = "common", price = 30 }
+parts.ItemWeapon = { lo = 4, hi = 8, stat = "might", hands = 1, reach = 1, cost = 100, accuracy_bonus = 0 }
+
+[Item_Brigandine]
+parts.Item = { name = "Brigandine jacket", slot = "body", weight = 10, tier = "common", price = 60 }
+parts.ItemArmor = { ac = 3, block = 0, resist = { slash = 20, pierce = 15, blunt = 0 }, threshold = {} }
+
+[Item_BrigandineSleeves]
+parts.Item = { name = "Brigandine sleeves", slot = "arms", weight = 4, tier = "common", price = 20 }
+parts.ItemArmor = { ac = 2, block = 0, resist = { slash = 10, pierce = 5, blunt = 0 }, threshold = {} }
+
+[Item_BrigandineBoots]
+parts.Item = { name = "Brigandine boots", slot = "legs", weight = 3, tier = "common", price = 15 }
+parts.ItemArmor = { ac = 1, block = 0, resist = { slash = 0, pierce = 0, blunt = 0 }, threshold = {} }
+
+# The carried kit. These are plain items for now: identity, weight and price,
+# with no mechanical payload until the consumable and focus contracts land.
+[Item_HolySymbol]
+parts.Item = { name = "Holy symbol", slot = "misc", weight = 1, tier = "common", price = 10 }
+
+[Item_Bandages]
+parts.Item = { name = "Bandages", slot = "misc", weight = 1, tier = "common", price = 5 }
+
+[Item_HealingPotion]
+parts.Item = { name = "Healing potion", slot = "misc", weight = 1, tier = "common", price = 20 }
+
+[Item_CoinPurse]
+parts.Item = { name = "Coin purse", slot = "misc", weight = 1, tier = "common", price = 5 }
