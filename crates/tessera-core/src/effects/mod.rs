@@ -38,14 +38,18 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use modifiers::{AddPct, CONTROL_HP_FLOOR, CONTROL_SKIP_TURNS, CONTROL_STUN, Modifiers};
+pub use modifiers::{
+    AddPct, CONTROL_DAMAGE_FLAT, CONTROL_HEAL_PCT, CONTROL_HP_FLOOR, CONTROL_SKIP_TURNS,
+    CONTROL_STUN, Modifiers,
+};
 pub use resolve::{
     GrantError, grant_ability_resources, invalidate_derived, sync_resources_from_effective,
 };
 pub use status::{
     ApplyOutcome, StatusEffects, StatusInstance, WARD_TAG, WardAbsorb, application_chance,
     consume_skip_turn, elapse_all, elapse_statuses, heal_applied, hp_after_damage, hp_floor,
-    live_tag, marked_damage_flat, max_hp, stun_active,
+    live_tag, live_damage_flat, marked_damage_flat, max_hp, stun_active, tick_boundaries,
+    tick_heal_amount, tick_regeneration,
 };
 pub use types::{
     Abilities, COMBAT_STREAM_LABEL, ChargeMove, Charges, Damage, Derived, Effect, INDEPENDENT_CAP,

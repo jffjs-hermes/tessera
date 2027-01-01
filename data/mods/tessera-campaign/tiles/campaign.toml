@@ -6,5 +6,9 @@
 # The Knight is a player class, so it keeps the player's look but owns its own
 # tile id (`creature.player` belongs to the base `Player` blueprint alone).
 "creature.knight" = { glyph = "@", fg = "#c8d4ff" }
+# The Cleric is a player class too, with its own id and a warm glyph colour.
+"creature.cleric" = { glyph = "@", fg = "#f0e0a0" }
 # The goblin raider keeps the goblin glyph and colour under its own id.
 "creature.goblin.raider" = { glyph = "g", fg = "#60c060" }
+# The divine trainer, a master-tier NPC with its own id and glyph.
+"npc.divine_tutor" = { glyph = "T", fg = "#a0d0f0" }

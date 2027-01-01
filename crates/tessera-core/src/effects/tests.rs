@@ -1136,7 +1136,7 @@ fn permanent_marker_never_elapses() {
     {
         let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
         let mut store = StatusEffects::new();
-        store.apply_counting("Status_Marker", -1, Stacking::Refresh, &[], mods(), 0, 0);
+        store.apply_counting("Status_Marker", -1, Stacking::Refresh, &[], mods(), 0, 0, 0);
         broker
             .insert_part(target, PART_STATUS_EFFECTS, Box::new(store))
             .unwrap();
@@ -1250,6 +1250,7 @@ fn ward_store(pool: i64, duration: i64) -> StatusEffects {
         Modifiers::default(),
         0,
         pool,
+        0,
     );
     store
 }
@@ -1294,6 +1295,7 @@ fn absorb_ward_ignores_non_positive_amounts_and_untagged_statuses() {
         Modifiers::default(),
         0,
         50,
+        0,
     );
     assert!(
         store.absorb_ward(10).is_none(),
@@ -1323,6 +1325,7 @@ fn ward_recast_refreshes_the_duration_and_resets_the_pool() {
         Modifiers::default(),
         0,
         8,
+        0,
     );
     assert_eq!(outcome, ApplyOutcome::Refreshed);
     assert_eq!(store.instances("Status_Warded").len(), 1);

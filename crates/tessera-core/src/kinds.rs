@@ -208,6 +208,14 @@ pub struct Status {
     /// Whether the Toughness length formula shortens this status's duration.
     #[serde(default)]
     pub toughness_shortens: bool,
+    /// The heal-over-time tick interval in game-time units (`0` = no tick).
+    /// A live instance carrying a positive interval heals its owner once per
+    /// interval at absolute game-time boundaries — the scheduler's elapse path
+    /// fires the tick, so the cadence is clock-driven, never frame-driven. The
+    /// per-tick heal size is content data too: the `heal_pct` control modifier
+    /// on the same status names the percent of maximum HP restored.
+    #[serde(default)]
+    pub tick: i64,
 }
 
 impl Status {
@@ -243,6 +251,12 @@ impl Status {
             return Err(format!(
                 "status '{}' declares duration {} (must be >= 0, or -1 for permanent)",
                 self.name, self.duration
+            ));
+        }
+        if self.tick < 0 {
+            return Err(format!(
+                "status '{}' declares tick {} (must be >= 0; 0 means no tick)",
+                self.name, self.tick
             ));
         }
         Ok(())

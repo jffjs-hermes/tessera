@@ -1000,6 +1000,7 @@ parts.Tuning = { base_hit = 50, crit_pct = { pct = 150 }, speed_table = [50, 90,
                 stacks_to_at: 0,
                 resist_stat: ResistStat::None,
                 toughness_shortens: false,
+                tick: 0,
             })
         );
 

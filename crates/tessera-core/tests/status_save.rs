@@ -82,6 +82,7 @@ fn fixture() -> (EntityBroker, hecs::Entity, hecs::Entity) {
             modifiers("{ speed_pct = 90 }"),
             5,
             77,
+            0,
         );
     }
     // Partly elapsed: the saved window is the remaining duration, not the
@@ -103,6 +104,7 @@ fn fixture() -> (EntityBroker, hecs::Entity, hecs::Entity) {
         Stacking::Refresh,
         &[],
         modifiers("{ accuracy = -30 }"),
+        0,
         0,
         0,
     );

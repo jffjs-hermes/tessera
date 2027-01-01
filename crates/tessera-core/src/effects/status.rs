@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::blueprints::BlueprintLibrary;
 use crate::ecs::PartTypeId;
-use crate::events::{SimContext, StatusExpired};
+use crate::events::{Healed, SimContext, StatusExpired};
 use crate::kinds::{ResistStat, Stacking, Status};
 use crate::stats::{Attributes, PART_ATTRIBUTES};
 
@@ -41,6 +41,11 @@ pub struct StatusInstance {
     pub tags: Vec<String>,
     #[serde(default)]
     pub modifiers: Modifiers,
+    /// The heal-over-time interval snapshotted at application time (`0` = the
+    /// instance does not tick). Like the duration and tags, the interval is
+    /// frozen with the instance, so a hot reload never rewrites a live cadence.
+    #[serde(default)]
+    pub tick: i64,
 }
 
 fn one_stack() -> i64 {
@@ -111,11 +116,13 @@ impl StatusEffects {
         tags: &[String],
         modifiers: Modifiers,
     ) -> ApplyOutcome {
-        self.apply_counting(status, duration, stacking, tags, modifiers, 0, 0)
+        self.apply_counting(status, duration, stacking, tags, modifiers, 0, 0, 0)
             .0
     }
 
-    /// The full application, with the counting cap and the pool payload.
+    /// The full application, with the counting cap, the pool payload and the
+    /// heal-over-time tick interval (`tick = 0` for a status that does not
+    /// tick).
     ///
     /// A count-capable status (`max_stacks > 0`) increments the instance's
     /// stack counter on reapplication (capped at `max_stacks`) in addition to
@@ -131,6 +138,7 @@ impl StatusEffects {
         modifiers: Modifiers,
         max_stacks: i64,
         value: i64,
+        tick: i64,
     ) -> (ApplyOutcome, i64) {
         let counting = max_stacks > 0;
         let entry = self.applied.entry(status.to_string()).or_default();
@@ -145,8 +153,10 @@ impl StatusEffects {
                     first.duration_remaining = duration;
                     // A recast resets the pool payload too, so a refreshed
                     // absorb pool starts at the newly supplied value and a
-                    // re-applied mark names its new owner.
+                    // re-applied mark names its new owner. The tick interval
+                    // follows the recast declaration for the same reason.
                     first.value = value;
+                    first.tick = tick;
                     bump(first);
                     return (ApplyOutcome::Refreshed, first.stacks);
                 }
@@ -170,6 +180,7 @@ impl StatusEffects {
             value,
             tags: tags.to_vec(),
             modifiers,
+            tick,
         });
 
         if stacking == Stacking::Independent && entry.len() > INDEPENDENT_CAP {
@@ -258,6 +269,30 @@ impl StatusEffects {
         })
     }
 
+    /// The heals the live ticking instances owe for the game-time window
+    /// `(from, to]`, in deterministic order (status id sorted, then
+    /// application order): one `(status id, heal percent, tick count)` entry
+    /// per instance that has both a positive interval and a positive heal
+    /// percent. Instances with no payload heal nothing and are skipped, so a
+    /// non-healing status never consumes a boundary.
+    pub fn heal_ticks(&self, from: u64, to: u64) -> Vec<(String, i64, u64)> {
+        let mut out = Vec::new();
+        for (status, instances) in &self.applied {
+            for inst in instances {
+                let percent = inst.modifiers.heal_pct();
+                if percent <= 0 {
+                    continue;
+                }
+                let ticks = tick_boundaries(from, to, inst.tick);
+                if ticks == 0 {
+                    continue;
+                }
+                out.push((status.clone(), percent, ticks));
+            }
+        }
+        out
+    }
+
     /// The total live stack count across every instance (deterministic sum).
     pub fn total_stacks(&self) -> i64 {
         self.applied
@@ -286,6 +321,16 @@ impl StatusEffects {
             .max()
             .unwrap_or(0)
             .max(0)
+    }
+
+    /// The flat damage every live instance contributes to its owner's blows
+    /// (deterministic sum over instances).
+    pub fn live_damage_flat(&self) -> i64 {
+        self.applied
+            .values()
+            .flat_map(|v| v.iter())
+            .map(|i| i.modifiers.damage_flat())
+            .sum()
     }
 
     /// All live status ids, sorted.
@@ -493,6 +538,79 @@ pub fn elapse_all(ctx: &mut SimContext, dt: i64) -> usize {
     expired
 }
 
+/// The number of `tick`-sized boundaries a game-time window `(from, to]`
+/// crosses: the heal-over-time cadence lands on absolute multiples of the
+/// interval, so a tick is clock-driven and never a frame delta. A window that
+/// ends exactly on a boundary includes it; one that starts on a boundary does
+/// not (each boundary heals once).
+pub fn tick_boundaries(from: u64, to: u64, tick: i64) -> u64 {
+    if tick <= 0 || to <= from {
+        return 0;
+    }
+    let unit = u64::try_from(tick).unwrap_or(u64::MAX).max(1);
+    to / unit - from / unit
+}
+
+/// The heal one tick restores out of `max_hp` at `percent` of the maximum:
+/// integer math, and never zero for a positive percent on a positive pool (a
+/// live tick always restores at least one point when there is room).
+pub fn tick_heal_amount(max_hp: i64, percent: i64) -> i64 {
+    if max_hp <= 0 || percent <= 0 {
+        return 0;
+    }
+    (max_hp.saturating_mul(percent) / 100).max(1)
+}
+
+/// Fire the heal-over-time ticks owed for the game-time window `(from, to]`.
+///
+/// Every live ticking status instance heals its owner once per interval
+/// boundary crossed, in deterministic order (entities by id, then status id
+/// sorted and application order). The heal is the declared percent of the
+/// owner's cached maximum HP (at least one point), requested as a [`Healed`]
+/// event so the native heal applicator stays the single clamp point. An entity
+/// with no cached maximum HP is skipped (fail closed: nothing is guessed); no
+/// RNG is consumed, so a tick can never shift a combat draw.
+///
+/// Returns the number of heal requests dispatched.
+pub fn tick_regeneration(ctx: &mut SimContext, from: u64, to: u64) -> usize {
+    if to <= from {
+        return 0;
+    }
+    let entities = {
+        let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+        broker.entities_with_part(PART_STATUS_EFFECTS)
+    };
+    let mut fired = 0;
+    for entity in entities {
+        let owed = {
+            let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            broker
+                .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
+                .map(|store| store.heal_ticks(from, to))
+                .unwrap_or_default()
+        };
+        if owed.is_empty() {
+            continue;
+        }
+        let Some(cap) = max_hp(ctx, entity) else {
+            continue;
+        };
+        for (_status, percent, ticks) in owed {
+            let per = tick_heal_amount(i64::from(cap), percent);
+            if per <= 0 {
+                continue;
+            }
+            let amount = i32::try_from(per).unwrap_or(i32::MAX);
+            for _ in 0..ticks {
+                if ctx.dispatch(Healed { target: entity, amount }).is_ok() {
+                    fired += 1;
+                }
+            }
+        }
+    }
+    fired
+}
+
 /// Whether `entity` is under a live `stun` control status: its scheduled
 /// actions become waits (no skip credit is consumed — the state lasts as long
 /// as the status does).
@@ -563,6 +681,19 @@ pub fn live_tag(ctx: &SimContext, entity: Entity, tag: &str) -> bool {
     broker
         .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
         .is_some_and(|store| store.has_tag(tag))
+}
+
+/// The flat damage the live status instances add to `entity`'s blows: the sum
+/// of every instance's `damage_flat` control value, in deterministic order.
+/// Content declares it on the status (a temporary weapon buff); the native
+/// damage chain reads it beside the authored bonus, so no engine constant is
+/// involved.
+pub fn live_damage_flat(ctx: &SimContext, entity: Entity) -> i64 {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
+        .map(|store| store.live_damage_flat())
+        .unwrap_or(0)
 }
 
 /// The declarative mark bonus for one attack: for each ability the attacker

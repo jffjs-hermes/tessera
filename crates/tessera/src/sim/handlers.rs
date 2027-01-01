@@ -857,6 +857,7 @@ mod tests {
                 Modifiers::default(),
                 0,
                 pool,
+                0,
             );
             b.insert_part(self.target, PART_STATUS_EFFECTS, Box::new(store))
                 .expect("status store");
@@ -1130,6 +1131,7 @@ mod tests {
             Modifiers::default(),
             0,
             500,
+            0,
         );
         broker
             .insert_part(defender, PART_STATUS_EFFECTS, Box::new(store))

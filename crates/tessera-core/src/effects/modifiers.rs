@@ -41,10 +41,22 @@ pub const CONTROL_STUN: &str = "stun";
 /// The reserved control key: a live `hp_floor >= 1` clamps the entity's HP to
 /// that floor when damage lands.
 pub const CONTROL_HP_FLOOR: &str = "hp_floor";
+/// The reserved control key: a live `heal_pct >= 1` is the percent of the
+/// owner's maximum HP a status tick restores (the heal-over-time magnitude).
+pub const CONTROL_HEAL_PCT: &str = "heal_pct";
+/// The reserved control key: a live `damage_flat` adds to the owner's melee
+/// damage on the native flat-bonus seam (a temporary buff, not a stat).
+pub const CONTROL_DAMAGE_FLAT: &str = "damage_flat";
 
 /// The reserved control keys: carried and surfaced separately, never applied
 /// to a stat base.
-const CONTROL_KEYS: [&str; 3] = [CONTROL_SKIP_TURNS, CONTROL_STUN, CONTROL_HP_FLOOR];
+const CONTROL_KEYS: [&str; 5] = [
+    CONTROL_SKIP_TURNS,
+    CONTROL_STUN,
+    CONTROL_HP_FLOOR,
+    CONTROL_HEAL_PCT,
+    CONTROL_DAMAGE_FLAT,
+];
 
 fn is_control_key(stat: &str) -> bool {
     CONTROL_KEYS.contains(&stat)
@@ -81,6 +93,18 @@ impl Modifiers {
     /// The HP-floor control value (`0` = no floor).
     pub fn hp_floor(&self) -> i64 {
         self.stats.get(CONTROL_HP_FLOOR).map_or(0, |m| m.add)
+    }
+
+    /// The heal-over-time control value: the percent of maximum HP a status
+    /// tick restores (`0` = not a healing tick).
+    pub fn heal_pct(&self) -> i64 {
+        self.stats.get(CONTROL_HEAL_PCT).map_or(0, |m| m.add)
+    }
+
+    /// The flat-damage control value a live instance adds to the owner's melee
+    /// blows (`0` = none).
+    pub fn damage_flat(&self) -> i64 {
+        self.stats.get(CONTROL_DAMAGE_FLAT).map_or(0, |m| m.add)
     }
 
     /// The resolver entry for one stat key (the `add`/`pct` steps a live

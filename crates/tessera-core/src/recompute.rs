@@ -243,6 +243,7 @@ mod tests {
                 mods(entries),
                 5,
                 0,
+                0,
             );
         }
         effects

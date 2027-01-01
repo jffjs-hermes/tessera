@@ -115,6 +115,7 @@ fn ward_pool_rides_the_persisted_status_value_without_a_save_change() {
         Default::default(),
         warded.max_stacks,
         8,
+        0,
     );
     assert_eq!(store.value("Status_Warded"), 8);
 }

@@ -39,3 +39,35 @@ parts.Equipment = { main_hand = "Item_Longsword", off_hand = "Item_RoundShield",
 # stamped together here (re-stamping on a mid-run equip change is the later
 # loadout seam, not phase 1).
 parts.Weapon = { lo = 4, hi = 8, dtype = "slash", stat = "might", reach = 1 }
+
+# The divine caster: Will and Toughness carry the build, Agility is the dump
+# stat. The level-3 reference row is the build the batch runs read; the created
+# character composes from `parts.Class` below and lands at rank I instead.
+#
+# AC 6 is not authored here: the rules script derives it from the worn set
+# (brigandine jacket 3 + sleeves 2 + boots 1). The kit weight is 20 against a
+# Might-10 threshold of 20, so the armor-load check sits exactly at threshold.
+[Cleric]
+inherits = "Humanoid"
+# Own tile id, never `creature.player`: the identity resolver fingerprints an
+# entity by its live render tile, so a second blueprint claiming the player's
+# tile would mislabel every player entity.
+parts.Render = { tile = "creature.cleric" }
+parts.Health = { hp = 48 }
+parts.Attributes = { might = 10, agility = 9, toughness = 12, will = 13, intellect = 11 }
+parts.Level = { level = 3 }
+# The rank table the rules scripts read and the ability list the grant seam
+# stamps: Restoration III and Radiance III are the two windows the reference
+# build carries (the higher ranks of either line belong to later content).
+parts.Skills = { ranks = { Skill_Restoration = 3, Skill_Aegis = 1, Skill_Radiance = 3, Skill_Devotion = 1 } }
+# The creation preset: rank I on the class skill and each listed skill, with the
+# per-rank purchase discount. These four rank-I grants are the starting kit.
+parts.Class = { name = "Cleric", class_skill = "Skill_Restoration", skills = ["Skill_Aegis", "Skill_Radiance", "Skill_Devotion"], discount_per_rank = 1 }
+parts.Abilities = { list = ["Ability_Mend", "Ability_WardingLight", "Ability_Smite", "Ability_Renewal", "Ability_ConsecratedWeapon", "Ability_Blessing"] }
+parts.Equipment = { main_hand = "Item_Mace", body = "Item_Brigandine", arms = "Item_BrigandineSleeves", legs = "Item_BrigandineBoots" }
+# The carried kit: the holy symbol (the casting focus), bandages, one healing
+# potion and the coin purse. Inventory order is the pack order.
+parts.Inventory = { items = ["Item_HolySymbol", "Item_Bandages", "Item_HealingPotion", "Item_CoinPurse"] }
+# The resolved wielded profile the attack resolver reads, stamped beside the
+# equipment slot ids the same way the martial reference row is.
+parts.Weapon = { lo = 4, hi = 8, dtype = "blunt", stat = "might", reach = 1 }
