@@ -644,6 +644,35 @@ impl Event for Blocked {
     }
 }
 
+/// Healing applied to `target`. The native applicator (`healing::install_healing`)
+/// raises `Health.hp` by `amount`, clamped to the entity's `Derived.max_hp`.
+/// A target that is dead (`hp <= 0`), has no `Health` part, or has no
+/// `max_hp` cache is left unchanged (fail closed). Negative `amount` is
+/// rejected at the boundary: damage travels in [`TakeDamage`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heal {
+    pub target: Entity,
+    pub amount: i32,
+}
+
+impl Event for Heal {
+    const NAME: &'static str = "Heal";
+
+    fn entity(&self) -> Entity {
+        self.target
+    }
+
+    fn validate(&self) -> Result<(), EventError> {
+        if self.amount < 0 {
+            return Err(EventError::InvalidPayload {
+                name: Self::NAME,
+                msg: format!("negative amount {}", self.amount),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Damage applied to `target`. Mutators may modify `amount` (armor, statuses)
 /// before the final mutation phase reads it. Negative `amount` is rejected at
 /// the boundary, as is a `dtype` outside the closed damage-type vocabulary.
@@ -796,6 +825,24 @@ pub struct StatusApplied {
 
 impl Event for StatusApplied {
     const NAME: &'static str = "StatusApplied";
+
+    fn entity(&self) -> Entity {
+        self.target
+    }
+}
+
+/// Fired once per game-time tick of a live status instance that declares
+/// `tick > 0`: `value` is the instance's payload (a per-tick heal for a regen
+/// status). Native handlers decide what a tick does, by tag; no script runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusTick {
+    pub target: Entity,
+    pub status: String,
+    pub value: i64,
+}
+
+impl Event for StatusTick {
+    const NAME: &'static str = "StatusTick";
 
     fn entity(&self) -> Entity {
         self.target

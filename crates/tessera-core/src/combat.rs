@@ -313,6 +313,9 @@ pub struct CombatTuning {
     pub res_floor: i64,
     pub res_ceiling: i64,
     pub min_damage: i64,
+    /// Will scaling of heals and wards, in percent per Will point over 10
+    /// (`Tuning_Combat.heal_will_pct`; Combat Formulas, "Healing and wards").
+    pub heal_will_pct: i64,
 }
 
 impl Default for CombatTuning {
@@ -327,6 +330,7 @@ impl Default for CombatTuning {
             res_floor: -100,
             res_ceiling: 90,
             min_damage: 1,
+            heal_will_pct: 3,
         }
     }
 }
@@ -354,6 +358,7 @@ impl CombatTuning {
             res_floor: required("res_floor")?,
             res_ceiling: required("res_ceiling")?,
             min_damage: required("min_damage")?,
+            heal_will_pct: required("heal_will_pct")?,
         };
         if tuning.hit_min > tuning.hit_max {
             return Err(format!(
@@ -678,6 +683,9 @@ pub fn install_combat_with_library(
             ),
             None => 0,
         };
+        // The attacker's live `damage_bonus` statuses (Consecrated Weapon): a
+        // tag-driven flat term, summed from the instance values.
+        damage_flat += crate::effects::live_damage_bonus(ctx, ev.attacker);
 
         // BeforeHit: a mutator-phase hook (dodge abilities later) may veto or
         // adjust the chance and the carried flat before any roll is taken.
@@ -1042,6 +1050,7 @@ mod tests {
             ("res_floor", -100),
             ("res_ceiling", 90),
             ("min_damage", 1),
+            ("heal_will_pct", 3),
         ] {
             values.insert(key.to_string(), TuningValue::Int(value));
         }

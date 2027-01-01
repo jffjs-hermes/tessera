@@ -208,6 +208,10 @@ pub struct Status {
     /// Whether the Toughness length formula shortens this status's duration.
     #[serde(default)]
     pub toughness_shortens: bool,
+    /// Game-time interval between `StatusTick` events while the instance is
+    /// live. `0` = the status does not tick.
+    #[serde(default)]
+    pub tick: i64,
 }
 
 impl Status {
@@ -219,6 +223,12 @@ impl Status {
             return Err(format!(
                 "status '{}' declares max_stacks {} (must be >= 0)",
                 self.name, self.max_stacks
+            ));
+        }
+        if self.tick < 0 {
+            return Err(format!(
+                "status '{}' declares tick {} (must be >= 0)",
+                self.name, self.tick
             ));
         }
         if self.stacks_to_at < 0 {

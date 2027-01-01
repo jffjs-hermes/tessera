@@ -250,3 +250,66 @@ inherits = "Ability"
 parts.Ability = { name = "Dirty Trick", kind = "active", target = "adjacent", tags = ["goblin", "dirty"] }
 parts.Charges = { max = 0, recharge = 0, cooldown = 1200 }
 parts.Effect  = { applies = ["Status_Blinded"], push = 0, potency = 70, script = "" }
+
+# ---------------------------------------------------------------------------
+# Restoration and Aegis (Cleric)
+# ---------------------------------------------------------------------------
+
+# Mend: a self-heal on a three-charge pool. The heal is 35% of max HP, scaled by
+# the caster's Will (native `healing::heal_amount`). Self-target only in the
+# slice: the design allows an ally, which needs the adjacent-ally rule.
+# Recharge is a placeholder (Balance Summary: about one charge per 25 turns).
+[Ability_Mend]
+inherits = "Ability"
+parts.Ability = { name = "Mend", kind = "active", target = "user", tags = ["restoration", "heal"] }
+parts.Charges = { max = 3, recharge = 2500 }
+parts.Effect  = { heal_pct = 35, script = "" }
+
+# Warding Light: a ward on the caster. Every status in `applies` gets an absorb
+# pool of 8, Will-scaled (native `healing::ward_value`). Self-target only in the
+# slice, as with Mend. Recharge is a placeholder (about one charge per 20 turns).
+[Ability_WardingLight]
+inherits = "Ability"
+parts.Ability = { name = "Warding Light", kind = "active", target = "user", tags = ["aegis", "ward"] }
+parts.Charges = { max = 2, recharge = 2000 }
+parts.Effect  = { applies = ["Status_Warded"], ward = 8, push = 0, script = "" }
+
+# Smite: a holy bolt down a straight ray (range 5). 8-10 holy damage plus the
+# caster's Will modifier (`stat_bonus`). Four charges; recharge is a placeholder
+# (Balance Summary: about one charge per 7 turns). Holy-vs-undead bonus waits for
+# creature tags (S8 content).
+[Ability_Smite]
+inherits = "Ability"
+parts.Ability = { name = "Smite", kind = "active", target = { line = { range = 5 } }, tags = ["radiance", "holy", "ranged"] }
+parts.Charges = { max = 4, recharge = 700 }
+parts.Damage  = { lo = 8, hi = 10, dtype = "holy", stat = "will", stat_bonus = true, mult = 100, acc_bonus = 0 }
+
+# Blinding Flash: every enemy within one cell of the caster (the area is centred
+# on the caster when no aim is given) is blinded: a Will-resisted roll at
+# potency 75. Cooldown is a placeholder (about 20 turns). The design's cone shape
+# is an area here; a cone needs a new targeting mode.
+[Ability_BlindingFlash]
+inherits = "Ability"
+parts.Ability = { name = "Blinding Flash", kind = "active", target = { area = { radius = 1 } }, tags = ["radiance", "control"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 2000 }
+parts.Effect  = { applies = ["Status_Blinded"], potency = 75, script = "" }
+
+# Consecrated Weapon: the caster's melee blows gain +4 for ten turns, through the
+# `damage_bonus` status tag (the attack pipeline adds the live instance value).
+# The bonus rides the blow's own damage type, not holy, because the attack
+# pipeline has one type per blow. Cooldown is a placeholder (about 15 turns).
+[Ability_ConsecratedWeapon]
+inherits = "Ability"
+parts.Ability = { name = "Consecrated Weapon", kind = "active", target = "user", tags = ["radiance", "melee", "buff"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 1500 }
+parts.Effect  = { applies = ["Status_ConsecratedWeapon"], value = 4, script = "" }
+
+# Renewal: a heal over time. The regen status heals a Will-scaled 5% of max HP
+# per tick for ten turns (a tick every 100 GT). Cooldown is a placeholder (about
+# 35 turns, Cleric design). Self-target, as with Mend.
+[Ability_Renewal]
+inherits = "Ability"
+parts.Ability = { name = "Renewal", kind = "active", target = "user", tags = ["restoration", "heal", "over_time"] }
+parts.Charges = { max = 0, recharge = 0, cooldown = 3500 }
+parts.Effect  = { applies = ["Status_Regenerating"], regen_pct = 5, script = "" }
+

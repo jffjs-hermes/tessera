@@ -39,11 +39,13 @@ use thiserror::Error;
 use crate::abilities::{AbilityResources, ReactiveTrigger};
 use crate::blueprints::BlueprintLibrary;
 use crate::ecs::{EntityBroker, PartError, PartRegistry, PartTypeId};
+use crate::events::Heal;
 use crate::events::{
     ApplyStatus, Attack, Blocked, DamageSource, Death, EARLY, EventOutcome, HandlerAction, LATE,
-    Missed, Move, NORMAL, Point, SimContext, StatusApplied, StatusExpired, TakeDamage, TileEntry,
-    UseAbility,
+    Missed, Move, NORMAL, Point, SimContext, StatusApplied, StatusExpired, StatusTick, TakeDamage,
+    TileEntry, UseAbility,
 };
+use crate::healing::{heal_amount, ward_value};
 use crate::kinds::{Ability, AbilityTarget, ResistStat, Stacking, Status};
 use crate::stats::{Attributes, PART_ATTRIBUTES};
 use crate::windup::{
@@ -166,6 +168,11 @@ pub struct Damage {
     pub stat: String,
     #[serde(default)]
     pub acc_bonus: i64,
+    /// Add the attribute modifier `(stat - 10) / 2` of the caster's `stat` to the
+    /// rolled damage, before the multiplier (`(roll + mod) * mult / 100`). Opt-in,
+    /// so declarations without it keep their authored numbers.
+    #[serde(default)]
+    pub stat_bonus: bool,
     /// Damage multiplier in percent (`100` = neutral). Applied after the flat
     /// terms and before any crit step.
     #[serde(default = "neutral_mult")]
@@ -200,6 +207,24 @@ pub struct Effect {
     /// (the Challenge mark carries its challenger; policies read it back).
     #[serde(default)]
     pub value_self: bool,
+    /// Percent of the target's max HP healed through the native `Heal` event,
+    /// Will-scaled by the caster (`healing::heal_amount`); `0` = no heal.
+    #[serde(default)]
+    pub heal_pct: i64,
+    /// Base absorb pool stamped as the `value` of every status in `applies`,
+    /// Will-scaled by the caster (`healing::ward_value`); `0` = no ward.
+    #[serde(default)]
+    pub ward: i64,
+    /// Percent of the target's max HP healed per tick by the regen status in
+    /// `applies` (Will-scaled by the caster, stamped as the instance `value`);
+    /// `0` = none. Ticks are native (`StatusTick`, the `regen` tag).
+    #[serde(default)]
+    pub regen_pct: i64,
+    /// Flat payload value stamped as the `value` of every status in `applies`
+    /// (a damage bonus, for example); `0` = none. `ward` and `value_self` win
+    /// when set.
+    #[serde(default)]
+    pub value: i64,
     #[serde(default)]
     pub script: String,
 }
@@ -508,6 +533,13 @@ pub struct StatusInstance {
     /// instance identity for the independent cap).
     pub seq: u64,
     pub duration_remaining: i64,
+    /// Game-time interval between ticks (`0` = none), copied from the status
+    /// blueprint when the application is resolved.
+    #[serde(default)]
+    pub tick: i64,
+    /// Game time accumulated toward the next tick.
+    #[serde(default)]
+    pub tick_elapsed: i64,
     /// Stack counter (always `>= 1`; non-counting statuses stay at 1).
     #[serde(default = "one_stack")]
     pub stacks: i64,
@@ -623,6 +655,8 @@ impl StatusEffects {
         entry.push(StatusInstance {
             seq,
             duration_remaining: duration,
+            tick: 0,
+            tick_elapsed: 0,
             stacks: 1,
             value,
             tags: tags.to_vec(),
@@ -653,6 +687,55 @@ impl StatusEffects {
             ),
             _ => (ApplyOutcome::Applied, entry.last().map_or(1, |i| i.stacks)),
         }
+    }
+
+    /// Absorb up to `amount` into the pool-style `value` of live instances
+    /// tagged `tag`, in status-id then application order. A live instance
+    /// whose `value` reaches zero is removed. Returns the absorbed total and
+    /// the ids of statuses that lost an instance this way (deterministic
+    /// order). Instances without the tag, or with no value, are untouched.
+    pub fn absorb_tagged(&mut self, tag: &str, amount: i64) -> (i64, Vec<String>) {
+        let mut remaining = amount.max(0);
+        let mut absorbed = 0;
+        let mut depleted = Vec::new();
+        for (status, list) in self.applied.iter_mut() {
+            if remaining == 0 {
+                break;
+            }
+            let mut gone: Vec<u64> = Vec::new();
+            for inst in list.iter_mut() {
+                if remaining == 0 {
+                    break;
+                }
+                if inst.value <= 0 || !inst.tags.iter().any(|t| t == tag) {
+                    continue;
+                }
+                let take = inst.value.min(remaining);
+                inst.value -= take;
+                remaining -= take;
+                absorbed += take;
+                if inst.value == 0 {
+                    gone.push(inst.seq);
+                }
+            }
+            if !gone.is_empty() {
+                list.retain(|i| !gone.contains(&i.seq));
+                depleted.push(status.clone());
+            }
+        }
+        (absorbed, depleted)
+    }
+
+    /// Sum of the `value` of every live instance tagged `tag`, in status-id
+    /// then application order. Used by the tag-driven damage bonus (a live
+    /// `damage_bonus` instance adds its value to the holder's melee blows).
+    pub fn tagged_value_sum(&self, tag: &str) -> i64 {
+        self.applied
+            .values()
+            .flatten()
+            .filter(|i| i.tags.iter().any(|t| t == tag))
+            .map(|i| i.value)
+            .sum()
     }
 
     pub fn has(&self, status: &str) -> bool {
@@ -766,6 +849,46 @@ impl StatusEffects {
     /// `(status id, seq)` for each expiration, in deterministic order
     /// (status id sorted, then application order). A permanent marker
     /// (`duration_remaining < 0`) never elapses.
+    /// Set the tick interval on every live instance of `status` (the blueprint
+    /// value, copied when the application resolves).
+    pub fn set_tick(&mut self, status: &str, tick: i64) {
+        if let Some(instances) = self.applied.get_mut(status) {
+            for inst in instances {
+                inst.tick = tick;
+            }
+        }
+    }
+
+    /// Advance the tick clocks by `dt` and return one `(status, value)` per tick
+    /// that fired, in status-id then application order. An instance only ticks
+    /// while it is live: its clock advances by `min(dt, duration_remaining)`
+    /// (a permanent marker, `duration_remaining < 0`, advances by the full `dt`).
+    /// Call before [`Self::elapse`] for the same `dt`.
+    pub fn tick_elapse(&mut self, dt: i64) -> Vec<(String, i64)> {
+        let mut fired = Vec::new();
+        if dt <= 0 {
+            return fired;
+        }
+        for (status, instances) in &mut self.applied {
+            for inst in instances.iter_mut() {
+                if inst.tick <= 0 {
+                    continue;
+                }
+                let live = if inst.duration_remaining < 0 {
+                    dt
+                } else {
+                    dt.min(inst.duration_remaining)
+                };
+                inst.tick_elapsed += live;
+                while inst.tick_elapsed >= inst.tick {
+                    inst.tick_elapsed -= inst.tick;
+                    fired.push((status.clone(), inst.value));
+                }
+            }
+        }
+        fired
+    }
+
     pub fn elapse(&mut self, dt: i64) -> Vec<(String, u64)> {
         let mut expired = Vec::new();
         for (status, instances) in &mut self.applied {
@@ -1454,6 +1577,33 @@ fn resolve_ability_now(
         },
     };
 
+    // The caster's attribute modifier for a `stat_bonus` declaration (0 when the
+    // declaration opts out or the caster carries no attributes).
+    let stat_mod = {
+        let damage: Option<Damage> = bp
+            .part(PART_DAMAGE)
+            .and_then(|cfg| parse_part::<Damage>(PART_DAMAGE, cfg).ok());
+        match damage {
+            Some(d) if d.stat_bonus => {
+                let value = {
+                    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+                    broker
+                        .typed_part::<Attributes>(user, &PartTypeId::new(PART_ATTRIBUTES))
+                        .and_then(|a| match crate::stats::AttributeName::from_str(&d.stat) {
+                            Some(crate::stats::AttributeName::Might) => Some(a.might),
+                            Some(crate::stats::AttributeName::Agility) => Some(a.agility),
+                            Some(crate::stats::AttributeName::Toughness) => Some(a.toughness),
+                            Some(crate::stats::AttributeName::Will) => Some(a.will),
+                            Some(crate::stats::AttributeName::Intellect) => Some(a.intellect),
+                            None => None,
+                        })
+                };
+                value.map_or(0, crate::combat::attribute_modifier)
+            }
+            _ => 0,
+        }
+    };
+
     // Per target in targeting order: roll the effective `lo..=hi`, scale by the
     // effective multiplier, dispatch TakeDamage; then apply the declared
     // statuses in declared order and push. A malformed range cancels.
@@ -1465,7 +1615,7 @@ fn resolve_ability_now(
             let stream = ctx.stream(COMBAT_STREAM_LABEL);
             let span = ((hi - lo) + 1).max(1) as u32;
             let rolled = lo + i64::from(stream.below(span));
-            let mut amount = rolled * numbers.mult / 100;
+            let mut amount = (rolled + stat_mod) * numbers.mult / 100;
             if numbers.forced_crit {
                 amount = amount * crit_percent(&lib) / 100;
             }
@@ -1478,15 +1628,53 @@ fn resolve_ability_now(
         }
 
         if let Some(eff) = &effect {
+            if eff.heal_pct > 0 {
+                let max_hp = {
+                    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+                    broker
+                        .typed_part::<Derived>(target, &PartTypeId::new(PART_DERIVED))
+                        .and_then(|d| d.values.get("max_hp").copied())
+                        .unwrap_or(0)
+                };
+                let amount = heal_amount(
+                    max_hp,
+                    eff.heal_pct,
+                    caster_will(ctx, user),
+                    heal_will_pct(&lib),
+                );
+                let _ = ctx.dispatch(Heal {
+                    target,
+                    amount: i32::try_from(amount).unwrap_or(i32::MAX),
+                });
+            }
+            let ward_amount = if eff.ward > 0 {
+                ward_value(eff.ward, caster_will(ctx, user), heal_will_pct(&lib))
+            } else {
+                0
+            };
+            let regen_amount = if eff.regen_pct > 0 {
+                heal_amount(
+                    max_hp_cache(ctx, target),
+                    eff.regen_pct,
+                    caster_will(ctx, user),
+                    heal_will_pct(&lib),
+                )
+            } else {
+                0
+            };
             for status in &eff.applies {
                 let _ = ctx.dispatch(ApplyStatus {
                     target,
                     status: status.clone(),
                     potency: eff.potency,
-                    value: if eff.value_self {
+                    value: if eff.ward > 0 {
+                        ward_amount
+                    } else if eff.regen_pct > 0 {
+                        regen_amount
+                    } else if eff.value_self {
                         i64::try_from(user.to_bits().get()).unwrap_or(i64::MAX)
                     } else {
-                        0
+                        eff.value
                     },
                 });
             }
@@ -1674,6 +1862,7 @@ fn resolve_apply_status(
             decl.max_stacks,
             ev.value,
         );
+        store.set_tick(&ev.status, decl.tick);
         stacks
     };
 
@@ -1732,6 +1921,46 @@ fn effective_duration(ctx: &SimContext, target: Entity, decl: &Status) -> i64 {
 /// falling back to the default combat table's 150 when the table or key is
 /// absent. Read only by a forced-crit ability declaration; the roll path reads
 /// the same table through [`crate::combat::CombatTuning`].
+/// `Tuning_Combat.heal_will_pct` from the loaded library, defaulting to the
+/// shipped 3 when the table is absent (the Will factor of heals and wards).
+fn heal_will_pct(library: &BlueprintLibrary) -> i64 {
+    const DEFAULT_HEAL_WILL_PCT: i64 = 3;
+    let Some(bp) = library.get(crate::combat::TUNING_TABLE) else {
+        return DEFAULT_HEAL_WILL_PCT;
+    };
+    let Some(cfg) = bp.part("Tuning") else {
+        return DEFAULT_HEAL_WILL_PCT;
+    };
+    let Ok(tuning) = parse_part::<crate::kinds::Tuning>("Tuning", cfg) else {
+        return DEFAULT_HEAL_WILL_PCT;
+    };
+    match tuning.values.get("heal_will_pct") {
+        Some(crate::kinds::TuningValue::Int(n)) => *n,
+        _ => DEFAULT_HEAL_WILL_PCT,
+    }
+}
+
+/// The cached `max_hp` of `entity` (`0` when it carries no `Derived` cache).
+fn max_hp_cache(ctx: &SimContext, entity: Entity) -> i64 {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<Derived>(entity, &PartTypeId::new(PART_DERIVED))
+        .and_then(|d| d.values.get("max_hp").copied())
+        .unwrap_or(0)
+}
+
+/// The caster's Will (`Attributes.will`), or the neutral 10 (factor 100) when
+/// the caster carries no attributes.
+fn caster_will(ctx: &SimContext, caster: Entity) -> i64 {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<crate::stats::Attributes>(
+            caster,
+            &PartTypeId::new(crate::stats::PART_ATTRIBUTES),
+        )
+        .map_or(10, |a| a.will)
+}
+
 fn crit_percent(library: &BlueprintLibrary) -> i64 {
     const DEFAULT_CRIT_PERCENT: i64 = 150;
     let Some(bp) = library.get(crate::combat::TUNING_TABLE) else {
@@ -1772,6 +2001,22 @@ fn resist_per_pt(library: &BlueprintLibrary) -> i64 {
 /// calls this seam on its clock — the event is wired here, not the clock).
 /// Returns the expired status ids.
 pub fn elapse_statuses(ctx: &mut SimContext, entity: Entity, dt: i64) -> Vec<String> {
+    // Ticks fire while the instances are still live, before any expires.
+    let ticks = {
+        let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+        match broker.typed_part_mut::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
+        {
+            Some(store) => store.tick_elapse(dt),
+            None => Vec::new(),
+        }
+    };
+    for (status, value) in ticks {
+        let _ = ctx.dispatch(StatusTick {
+            target: entity,
+            status,
+            value,
+        });
+    }
     let expired = {
         let mut broker = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
         match broker.typed_part_mut::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
@@ -1838,6 +2083,16 @@ pub fn live_tag(ctx: &SimContext, entity: Entity, tag: &str) -> bool {
     broker
         .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
         .is_some_and(|store| store.has_tag(tag))
+}
+
+/// Flat melee damage `entity` gets from its live `damage_bonus`-tagged status
+/// instances (their summed `value`; `0` when it carries none). Native reads it
+/// in the attack pipeline, the same way it reads `live_tag`.
+pub fn live_damage_bonus(ctx: &SimContext, entity: Entity) -> i64 {
+    let broker = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+    broker
+        .typed_part::<StatusEffects>(entity, &PartTypeId::new(PART_STATUS_EFFECTS))
+        .map_or(0, |store| store.tagged_value_sum("damage_bonus"))
 }
 
 /// The declarative mark bonus for one attack: for each ability the attacker

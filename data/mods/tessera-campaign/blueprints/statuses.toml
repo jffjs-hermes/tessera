@@ -74,3 +74,27 @@ parts.Status = { name = "Challenged", duration = 800, stacking = "refresh", tags
 inherits = "Status"
 parts.Status    = { name = "Last Stand", duration = 500, stacking = "refresh", tags = ["buff"] }
 parts.Modifiers = { hp_floor = 1 }
+
+# Warded: the absorb pool from Warding Light. `value` is the remaining absorb
+# (set at application from the caster's Will); damage is absorbed from it before
+# HP (the native ward step). Duration is about eight turns. A recast while a ward
+# is live refreshes the duration and keeps the remaining pool (the refresh
+# stacking rule does not top up `value`).
+[Status_Warded]
+inherits = "Status"
+parts.Status = { name = "Warded", duration = 800, stacking = "refresh", tags = ["buff", "ward"] }
+
+# Consecrated Weapon: +4 on the holder's melee blows while live. `value` is the
+# bonus (stamped from the ability's `Effect.value`); the `damage_bonus` tag is
+# read by the native attack pipeline. Duration is ten turns.
+[Status_ConsecratedWeapon]
+inherits = "Status"
+parts.Status = { name = "Consecrated Weapon", duration = 1000, stacking = "refresh", tags = ["buff", "damage_bonus"] }
+
+# Regenerating: a heal over time. `tick = 100` fires a StatusTick every 100 GT;
+# each tick heals the holder by the instance `value` (set from Renewal's
+# Will-scaled per-tick amount). Duration is one thousand GT (ten ticks).
+[Status_Regenerating]
+inherits = "Status"
+parts.Status = { name = "Regenerating", duration = 1000, stacking = "refresh", tick = 100, tags = ["buff", "regen"] }
+

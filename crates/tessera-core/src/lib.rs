@@ -11,6 +11,7 @@ pub mod ecs;
 pub mod effects;
 pub mod events;
 pub mod fov;
+pub mod healing;
 pub mod items;
 pub mod kinds;
 pub mod path;

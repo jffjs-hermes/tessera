@@ -3813,6 +3813,9 @@ fn install_base_combat(
     // (NORMAL) — hit, block, damage rolls on the named combat stream. The
     // library lets the resolution read declarative parts (a mark bonus).
     tessera_core::combat::install_combat_with_library(ctx, tuning, library);
+    // Healing applicator and the ward absorb step (EARLY, ahead of the HP
+    // applicator below).
+    tessera_core::healing::install_healing(ctx);
     // TakeDamage applicator: the actual native damage the base hit inflicts.
     ctx.register::<TakeDamage>(NORMAL, |ctx, ev| {
         let mut reduce = false;
