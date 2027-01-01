@@ -198,7 +198,8 @@ fn acceptance_budget_totals_are_deterministic() {
 }
 
 /// The catalog totals are computed from the shipped skill data, never a hidden
-/// constant: each ladder costs 19 undiscounted and 15 for a class skill.
+/// constant: each ladder costs 19 undiscounted, and 15 for a skill the build's
+/// class actually covers.
 #[test]
 fn catalog_totals_come_from_the_shipped_skill_data() {
     let f = fixture();
@@ -221,12 +222,16 @@ fn catalog_totals_come_from_the_shipped_skill_data() {
             let discounted: i64 = (1..=5)
                 .filter_map(|r| price_for_rank(&skill, Some(&class), &tuning, id, r))
                 .sum();
-            assert_eq!(discounted, 15, "{id} at the class discount");
+            let expected = if class.discount_for(id) > 0 { 15 } else { 19 };
+            assert_eq!(
+                discounted, expected,
+                "{id}: the class discount applies only to the class's own line"
+            );
         }
     }
     assert_eq!(
         skill_ids.len(),
-        4,
-        "the shipped campaign skills: {skill_ids:?}"
+        8,
+        "the shipped campaign skills (martial and divine): {skill_ids:?}"
     );
 }

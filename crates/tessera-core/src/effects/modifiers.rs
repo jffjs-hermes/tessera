@@ -41,9 +41,11 @@ pub const CONTROL_STUN: &str = "stun";
 /// The reserved control key: a live `hp_floor >= 1` clamps the entity's HP to
 /// that floor when damage lands.
 pub const CONTROL_HP_FLOOR: &str = "hp_floor";
-/// The reserved control key: a live `heal_pct >= 1` is the percent of the
+/// The reserved control key: a live `heal_percent >= 1` is the percent of the
 /// owner's maximum HP a status tick restores (the heal-over-time magnitude).
-pub const CONTROL_HEAL_PCT: &str = "heal_pct";
+/// Spelled out rather than `<stat>_pct`: that suffix is the modifier
+/// percent-of-value shorthand, so a control key must not use it.
+pub const CONTROL_HEAL_PCT: &str = "heal_percent";
 /// The reserved control key: a live `damage_flat` adds to the owner's melee
 /// damage on the native flat-bonus seam (a temporary buff, not a stat).
 pub const CONTROL_DAMAGE_FLAT: &str = "damage_flat";
@@ -97,7 +99,7 @@ impl Modifiers {
 
     /// The heal-over-time control value: the percent of maximum HP a status
     /// tick restores (`0` = not a healing tick).
-    pub fn heal_pct(&self) -> i64 {
+    pub fn heal_percent(&self) -> i64 {
         self.stats.get(CONTROL_HEAL_PCT).map_or(0, |m| m.add)
     }
 

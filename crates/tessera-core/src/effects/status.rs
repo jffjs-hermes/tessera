@@ -279,7 +279,7 @@ impl StatusEffects {
         let mut out = Vec::new();
         for (status, instances) in &self.applied {
             for inst in instances {
-                let percent = inst.modifiers.heal_pct();
+                let percent = inst.modifiers.heal_percent();
                 if percent <= 0 {
                     continue;
                 }
@@ -602,7 +602,13 @@ pub fn tick_regeneration(ctx: &mut SimContext, from: u64, to: u64) -> usize {
             }
             let amount = i32::try_from(per).unwrap_or(i32::MAX);
             for _ in 0..ticks {
-                if ctx.dispatch(Healed { target: entity, amount }).is_ok() {
+                if ctx
+                    .dispatch(Healed {
+                        target: entity,
+                        amount,
+                    })
+                    .is_ok()
+                {
                     fired += 1;
                 }
             }

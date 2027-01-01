@@ -48,7 +48,7 @@ pub use resolve::{
 pub use status::{
     ApplyOutcome, StatusEffects, StatusInstance, WARD_TAG, WardAbsorb, application_chance,
     consume_skip_turn, elapse_all, elapse_statuses, heal_applied, hp_after_damage, hp_floor,
-    live_tag, live_damage_flat, marked_damage_flat, max_hp, stun_active, tick_boundaries,
+    live_damage_flat, live_tag, marked_damage_flat, max_hp, stun_active, tick_boundaries,
     tick_heal_amount, tick_regeneration,
 };
 pub use types::{

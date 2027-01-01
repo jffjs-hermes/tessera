@@ -212,7 +212,7 @@ pub struct Status {
     /// A live instance carrying a positive interval heals its owner once per
     /// interval at absolute game-time boundaries — the scheduler's elapse path
     /// fires the tick, so the cadence is clock-driven, never frame-driven. The
-    /// per-tick heal size is content data too: the `heal_pct` control modifier
+    /// per-tick heal size is content data too: the `heal_percent` control modifier
     /// on the same status names the percent of maximum HP restored.
     #[serde(default)]
     pub tick: i64,
