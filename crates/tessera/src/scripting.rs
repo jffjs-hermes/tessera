@@ -41,6 +41,25 @@ use tessera_core::world::World;
 use tessera_core::zone::Zone;
 use tessera_script::{HostRng, ScriptError, ScriptHost, WorldAccess, WorldRead};
 
+/// Typed work queued across the script/simulation boundary when a caller
+/// cannot dispatch synchronously (for example while the scheduler lock is held
+/// during a turn, or during a `set_part` pending write that lacks a
+/// [`tessera_core::events::SimContext`]).
+///
+/// The simulation has two deferred-flush tiers:
+/// 1. **Intra-dispatch (depth 0):** `SimContext` flushes its own
+///    `pending_recompute` and `pending_status` queues before returning.
+/// 2. **Post-dispatch / post-unlock:** `SharedSim` holds this single FIFO queue
+///    so `Sim` drains recomputes at turn boundaries and forwards `Death` only
+///    after releasing the `scheduler` lock (avoiding re-entrant locking when
+///    respawn/despawn handlers mutate the scheduler).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeferredEvent {
+    Death(u64),
+    RecomputeDerived(u64),
+    RecomputeAbilities(u64),
+}
+
 /// Live, shared simulation state both the native sim and the script bridge's
 /// read/apply impls reference. Populated by [`crate::sim::Sim`] after it is
 /// built (the zone, scheduler and player are not known earlier), except for
@@ -49,6 +68,11 @@ use tessera_script::{HostRng, ScriptError, ScriptHost, WorldAccess, WorldRead};
 /// All fields are interior-mutable (`AtomicU64` / `RwLock`) so the state is
 /// cheaply shared as an `Arc` between the host's writer box and the `WorldRead`
 /// handle published into engine closures.
+///
+/// # Lock ordering
+/// Never hold the `scheduler` mutex while calling `ctx.dispatch`,
+/// `host.dispatch`, or [`ScriptBridge::drain_deaths`]: scripted death/respawn
+/// handlers re-acquire `scheduler` through `spawn_at`/`despawn`.
 pub struct SharedSim {
     /// The zone currently simulated (read-only after load).
     zone: RwLock<Option<Zone>>,
@@ -71,20 +95,11 @@ pub struct SharedSim {
     /// forced high), so reads translate through this map. Deterministic
     /// (`BTreeMap`).
     script_entities: RwLock<BTreeMap<u64, u64>>,
-    /// Death events observed while a scheduler turn held its lock. Forwarded to
-    /// the host only after the lock is released (the respawn policy's
-    /// `spawn_at`/`despawn` re-lock the scheduler, so forwarding under the lock
-    /// would deadlock).
-    pending_deaths: Mutex<Vec<u64>>,
-    /// Script-facing entity ids whose `Attributes`/`Level` were written by a
-    /// scripted `set_part` pending action mid-dispatch (the world apply seam
-    /// queues here because it has no `SimContext`). The sim drains the queue
-    /// once dispatch returns and dispatches `RecomputeDerived` per id, FIFO
-    /// order (deterministic).
-    recompute_queue: Mutex<Vec<u64>>,
-    /// Script-facing entity ids whose `Skills` were written by a scripted
-    /// `set_part`: the ability cache is rebuilt for them after dispatch.
-    ability_recompute_queue: Mutex<Vec<u64>>,
+    /// Single FIFO queue of cross-boundary deferred work (deaths observed
+    /// while a scheduler turn held its lock, and script-triggered stat/skill
+    /// recomputes queued from `set_part`). Replaced three separate queues so
+    /// drain points share one mutex and one typed representation.
+    deferred: Mutex<Vec<DeferredEvent>>,
     /// Whether a `rules/stats.luau` handler was registered by the engine at
     /// install time (the fail-closed spawn gate; set by the sim, read by the
     /// scripted spawn path which has no host access).
@@ -97,40 +112,57 @@ impl SharedSim {
         Self::default()
     }
 
+    /// Push a typed deferred event onto the shared FIFO queue.
+    pub fn push_deferred(&self, ev: DeferredEvent) {
+        self.deferred
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(ev);
+    }
+
+    /// Drain only the queued items matching `extract`, preserving FIFO order
+    /// for both extracted items and items left in the queue for another phase.
+    fn drain_matching(&self, mut extract: impl FnMut(DeferredEvent) -> Option<u64>) -> Vec<u64> {
+        let mut queue = self.deferred.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = Vec::new();
+        let mut kept = Vec::new();
+        for ev in queue.drain(..) {
+            if let Some(id) = extract(ev) {
+                out.push(id);
+            } else {
+                kept.push(ev);
+            }
+        }
+        *queue = kept;
+        out
+    }
+
     /// Queue a script-facing entity id for a `RecomputeDerived` dispatch once
     /// the current dispatch returns (the scripted `set_part` write to
-    /// `Attributes`/`Level` path, ).
+    /// `Attributes`/`Level` path).
     pub fn push_recompute(&self, id: u64) {
-        self.recompute_queue
-            .lock()
-            .expect("recompute queue lock")
-            .push(id);
+        self.push_deferred(DeferredEvent::RecomputeDerived(id));
     }
 
     /// Drain the queued recompute ids, in queue order (deterministic).
     pub fn drain_recompute(&self) -> Vec<u64> {
-        self.recompute_queue
-            .lock()
-            .expect("recompute queue lock")
-            .drain(..)
-            .collect()
+        self.drain_matching(|ev| match ev {
+            DeferredEvent::RecomputeDerived(id) => Some(id),
+            _ => None,
+        })
     }
 
     /// Queue a script-facing entity id for an ability-cache rebuild.
     pub fn push_ability_recompute(&self, id: u64) {
-        self.ability_recompute_queue
-            .lock()
-            .expect("ability recompute queue lock")
-            .push(id);
+        self.push_deferred(DeferredEvent::RecomputeAbilities(id));
     }
 
     /// Drain the queued ability-recompute ids, in queue order.
     pub fn drain_ability_recompute(&self) -> Vec<u64> {
-        self.ability_recompute_queue
-            .lock()
-            .expect("ability recompute queue lock")
-            .drain(..)
-            .collect()
+        self.drain_matching(|ev| match ev {
+            DeferredEvent::RecomputeAbilities(id) => Some(id),
+            _ => None,
+        })
     }
 
     /// Record whether the engine registered the stats rules handler at install
@@ -241,19 +273,15 @@ impl SharedSim {
 
     /// Queue a death for forwarding once the scheduler lock is released.
     pub fn push_death(&self, id: u64) {
-        self.pending_deaths
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(id);
+        self.push_deferred(DeferredEvent::Death(id));
     }
 
     /// Drain the queued deaths (caller must not hold the scheduler lock).
     pub fn drain_deaths(&self) -> Vec<u64> {
-        self.pending_deaths
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .drain(..)
-            .collect()
+        self.drain_matching(|ev| match ev {
+            DeferredEvent::Death(id) => Some(id),
+            _ => None,
+        })
     }
 
     /// The current occupancy predicate over the shared broker: a `Position`
@@ -284,9 +312,7 @@ impl Default for SharedSim {
             world_state: AtomicU64::new(0),
             world: RwLock::new(None),
             script_entities: RwLock::new(BTreeMap::new()),
-            pending_deaths: Mutex::new(Vec::new()),
-            recompute_queue: Mutex::new(Vec::new()),
-            ability_recompute_queue: Mutex::new(Vec::new()),
+            deferred: Mutex::new(Vec::new()),
             stats_armed: AtomicBool::new(false),
         }
     }
@@ -1319,4 +1345,27 @@ pub fn int_params<'a>(pairs: &[(&'a str, i64)]) -> Vec<(&'a str, mlua::Value)> {
         .iter()
         .map(|(k, v)| (*k, mlua::Value::Integer(*v)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferred_queue_drains_per_kind_in_fifo_order() {
+        let shared = SharedSim::new();
+        shared.push_recompute(1);
+        shared.push_death(10);
+        shared.push_ability_recompute(100);
+        shared.push_recompute(2);
+        shared.push_death(20);
+        shared.push_ability_recompute(200);
+
+        assert_eq!(shared.drain_deaths(), vec![10, 20]);
+        assert_eq!(shared.drain_recompute(), vec![1, 2]);
+        assert_eq!(shared.drain_ability_recompute(), vec![100, 200]);
+        assert!(shared.drain_deaths().is_empty());
+        assert!(shared.drain_recompute().is_empty());
+        assert!(shared.drain_ability_recompute().is_empty());
+    }
 }

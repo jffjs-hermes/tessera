@@ -107,6 +107,15 @@ use handlers::{
 
 /// The demo simulation harness: entity broker + map + rng + typed event bus +
 /// energy scheduler, plus the deterministic event log.
+///
+/// # Locking & deferred work
+/// Simulation is single-threaded; locks only exist to share handles with the
+/// script bridge and read-only render/devtools snapshots. Never hold the
+/// `scheduler` lock while calling `ctx.dispatch`, `host.dispatch`, or
+/// `bridge.drain_deaths()`. Intra-dispatch follow-ups (`RecomputeDerived`,
+/// `ApplyStatus`) flush inside `SimContext::dispatch` at depth 0; script-side
+/// deferred work queues in `SharedSim::deferred` and drains at turn/action
+/// boundaries once `scheduler` is unlocked.
 pub struct Sim {
     ctx: SimContext,
     /// The energy-clock scheduler, wrapped in the shared handle so scripted
