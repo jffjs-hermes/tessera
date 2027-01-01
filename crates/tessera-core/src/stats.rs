@@ -190,9 +190,9 @@ where
 }
 
 /// The fixed derived-stat vocabulary. `max_hp`, `accuracy`, `dodge`, `ac`,
-/// `defense`, `speed` are the computed set; the remaining four stay
-/// reserved-and-uncomputed until later layers populate them (they are valid
-/// modifier targets today, but the `Derived` cache may not carry them).
+/// `defense`, `speed` and `healing` are the computed set; the remaining three
+/// stay reserved-and-uncomputed until later layers populate them (they are
+/// valid modifier targets today, but the `Derived` cache may not carry them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DerivedStat {
     MaxHp,
@@ -223,13 +223,14 @@ impl DerivedStat {
     ];
 
     /// The computed set: names the `Derived` cache may carry today.
-    pub const COMPUTED: [DerivedStat; 6] = [
+    pub const COMPUTED: [DerivedStat; 7] = [
         DerivedStat::MaxHp,
         DerivedStat::Accuracy,
         DerivedStat::Dodge,
         DerivedStat::Ac,
         DerivedStat::Defense,
         DerivedStat::Speed,
+        DerivedStat::Healing,
     ];
 
     /// The canonical lowercase spelling of this stat name.

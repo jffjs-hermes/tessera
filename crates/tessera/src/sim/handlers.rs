@@ -602,11 +602,17 @@ pub(super) fn install_recompute_derived(
 /// `max(damage result, floor)`, so a lethal hit leaves the target standing at
 /// the floor instead of zero. The floor never revives an already-dead target
 /// and never heals — [`tessera_core::effects::hp_after_damage`] owns those
-/// guards.
+/// guards. A live ward pool absorbs first: the pool pays down the incoming
+/// amount, the remainder reaches HP, and the floor clamps what is left, so a
+/// warded actor holding a floor still stops at the floor rather than at zero.
 ///
 /// When a `TakeDamage` clamps `hp` to zero, the native applicator dispatches
 /// the reserved [`Death`] event exactly once: the "was_alive" guard means a
 /// second hit on an already-dead entity (`hp == 0` at entry) does not re-emit.
+///
+/// The heal applicator applies `Healed` requests: the amount is clamped at the
+/// target's cached `max_hp`, the discarded overflow is dropped, and the event's
+/// `amount` is rewritten to the applied amount for downstream observers.
 fn install_base_combat(
     ctx: &mut SimContext,
     tuning: tessera_core::combat::CombatTuning,
@@ -617,47 +623,101 @@ fn install_base_combat(
     // library lets the resolution read declarative parts (a mark bonus).
     tessera_core::combat::install_combat_with_library(ctx, tuning, library);
     install_damage_applicator(ctx);
+    install_heal_applicator(ctx);
 }
 
-/// Register the native `TakeDamage` applicator: decrement `Health.hp` by the
-/// damage, hold the result at the target's live HP floor, and emit [`Death`]
-/// once when the result is zero.
+/// Register the native `TakeDamage` applicator: consume the live ward pool
+/// first, carry the remainder into `Health.hp` held at the target's live HP
+/// floor, and emit [`Death`] once when the result is zero.
 fn install_damage_applicator(ctx: &mut SimContext) {
-    use tessera_core::effects::{hp_after_damage, hp_floor};
-    use tessera_core::events::{Death, Health, PART_HEALTH};
+    use tessera_core::effects::{PART_STATUS_EFFECTS, StatusEffects, hp_after_damage, hp_floor};
+    use tessera_core::events::{Death, Health, PART_HEALTH, StatusExpired, WardAbsorbed};
     ctx.register::<TakeDamage>(NORMAL, |ctx, ev| {
-        let mut reduce = false;
-        {
+        let live = {
             let b = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
-            if let Some(h) = b.typed_part::<Health>(ev.target, &PART_HEALTH.into())
-                && h.hp > 0
-            {
-                reduce = true;
+            b.typed_part::<Health>(ev.target, &PART_HEALTH.into())
+                .is_some_and(|h| h.hp > 0)
+        };
+        if !live {
+            return HandlerAction::Continue;
+        }
+        // Ward before HP: consume the absorb pool built up by the status
+        // store (its `value` field), in a write borrow released before any
+        // follow-up event is dispatched.
+        let ward = {
+            let mut b = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+            b.typed_part_mut::<StatusEffects>(ev.target, &PartTypeId::new(PART_STATUS_EFFECTS))
+                .and_then(|store| store.absorb_ward(i64::from(ev.amount)))
+        };
+        let absorbed = ward.as_ref().map_or(0, |w| w.absorbed);
+        let remainder = i64::from(ev.amount) - absorbed;
+        let remainder = i32::try_from(remainder.clamp(0, i64::from(i32::MAX))).unwrap_or(i32::MAX);
+        // Read the live floor after the ward step: the status store and the
+        // health part share one broker lock.
+        let floor = hp_floor(ctx, ev.target);
+        let after = {
+            let mut b = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+            match b.typed_part_mut::<Health>(ev.target, &PART_HEALTH.into()) {
+                Some(h) => {
+                    h.hp = hp_after_damage(h.hp, remainder, floor);
+                    h.hp
+                }
+                None => 0,
+            }
+        };
+        // Report the absorption (and an exhausted pool's expiry) before the
+        // death check, in that fixed order.
+        if let Some(w) = ward {
+            if w.absorbed > 0 {
+                let _ = ctx.dispatch(WardAbsorbed {
+                    target: ev.target,
+                    absorbed: i32::try_from(w.absorbed).unwrap_or(i32::MAX),
+                    remaining: i32::try_from(w.remaining).unwrap_or(i32::MAX),
+                });
+            }
+            if w.exhausted {
+                let _ = ctx.dispatch(StatusExpired {
+                    target: ev.target,
+                    status: w.status,
+                });
             }
         }
-        if reduce {
-            // Read the live floor before taking the write borrow: the status
-            // store and the health part share one broker lock.
-            let floor = hp_floor(ctx, ev.target);
-            let after = {
+        // Emit Death exactly once at hp zero. This is a nested dispatch of a
+        // different event type, so the bus's re-entrancy control does not
+        // reject it; a second reducing hit on an already-dead entity never
+        // reaches here (live requires hp > 0 at entry). A live floor keeps the
+        // result above zero, so Death waits for expiry.
+        if after == 0 {
+            let _ = ctx.dispatch(Death { target: ev.target });
+        }
+        HandlerAction::Continue
+    });
+}
+
+/// Register the native `Healed` applicator: clamp the requested amount at the
+/// target's cached `max_hp`, add only the applied part to `Health.hp`, and
+/// rewrite `Healed.amount` to the applied amount so observers read what was
+/// actually restored. A target at or below zero HP is never healed; an entity
+/// with no cached maximum (no `Derived` part) fails closed with zero applied.
+fn install_heal_applicator(ctx: &mut SimContext) {
+    use tessera_core::effects::{heal_applied, max_hp};
+    use tessera_core::events::{Healed, Health, PART_HEALTH};
+    ctx.register::<Healed>(NORMAL, |ctx, ev| {
+        let applied = match max_hp(ctx, ev.target) {
+            Some(cap) => {
                 let mut b = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
                 match b.typed_part_mut::<Health>(ev.target, &PART_HEALTH.into()) {
                     Some(h) => {
-                        h.hp = hp_after_damage(h.hp, ev.amount, floor);
-                        h.hp
+                        let applied = heal_applied(h.hp, ev.amount, cap);
+                        h.hp = h.hp.saturating_add(applied);
+                        applied
                     }
                     None => 0,
                 }
-            };
-            // Emit Death exactly once at hp zero. This is a nested dispatch of
-            // a *different* event type, so the bus's re-entrancy control does
-            // not reject it; a second reducing hit on an already-dead entity
-            // never reaches here (reduce requires hp > 0 at entry). A live
-            // floor keeps the result above zero, so Death waits for expiry.
-            if after == 0 {
-                let _ = ctx.dispatch(Death { target: ev.target });
             }
-        }
+            None => 0,
+        };
+        ev.amount = applied;
         HandlerAction::Continue
     });
 }
@@ -668,18 +728,22 @@ mod tests {
 
     use hecs::Entity;
 
-    use tessera_core::ecs::{EntityBroker, Part};
+    use std::collections::BTreeMap;
+
+    use tessera_core::ecs::{EntityBroker, Part, PartTypeId};
     use tessera_core::effects::{
-        Modifiers, PART_STATUS_EFFECTS, StatusEffects, elapse_statuses, hp_floor,
+        Derived, Modifiers, PART_DERIVED, PART_STATUS_EFFECTS, StatusEffects, elapse_statuses,
+        hp_floor,
     };
     use tessera_core::events::{
-        DamageSource, Death, Health, LATE, PART_HEALTH, SimContext, TakeDamage,
+        Attack, DamageSource, Death, EventOutcome, Healed, Health, Hit, LATE, PART_HEALTH,
+        PART_POSITION, Position, SimContext, StatusExpired, TakeDamage, WardAbsorbed,
     };
     use tessera_core::kinds::Stacking;
     use tessera_core::rng::SimRng;
     use tessera_core::zone::Zone;
 
-    use super::install_damage_applicator;
+    use super::{install_damage_applicator, install_heal_applicator};
 
     /// The authored HP-floor payload: one control key, no stat entries.
     fn floor_one() -> Modifiers {
@@ -693,12 +757,15 @@ mod tests {
             .expect("modifiers from payload")
     }
 
-    /// A context carrying one damage target plus the native applicator, the
-    /// live status store, and a `Death` counter.
+    /// A context carrying one damage target plus the native applicators, the
+    /// live status store, and observers counting `Death`, `WardAbsorbed` and
+    /// `StatusExpired` events.
     struct Harness {
         ctx: SimContext,
         target: Entity,
         deaths: Arc<Mutex<u32>>,
+        ward_events: Arc<Mutex<Vec<(i32, i32)>>>,
+        expiries: Arc<Mutex<Vec<String>>>,
     }
 
     impl Harness {
@@ -729,16 +796,70 @@ mod tests {
             }
             let mut ctx = SimContext::new(broker, Zone::default(), SimRng::from_seed(7));
             install_damage_applicator(&mut ctx);
+            install_heal_applicator(&mut ctx);
             let deaths = Arc::new(Mutex::new(0));
             let sink = deaths.clone();
             ctx.register_observer::<Death>(LATE, move |_ctx, _ev: &Death| {
                 *sink.lock().unwrap_or_else(|p| p.into_inner()) += 1;
             });
+            let ward_events = Arc::new(Mutex::new(Vec::new()));
+            let ward_sink = ward_events.clone();
+            ctx.register_observer::<WardAbsorbed>(LATE, move |_ctx, ev: &WardAbsorbed| {
+                ward_sink
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push((ev.absorbed, ev.remaining));
+            });
+            let expiries = Arc::new(Mutex::new(Vec::new()));
+            let expiry_sink = expiries.clone();
+            ctx.register_observer::<StatusExpired>(LATE, move |_ctx, ev: &StatusExpired| {
+                expiry_sink
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(ev.status.clone());
+            });
             Self {
                 ctx,
                 target,
                 deaths,
+                ward_events,
+                expiries,
             }
+        }
+
+        /// Declare the target's cached maximum HP so the heal applicator has a
+        /// clamp ceiling.
+        fn set_max_hp(&self, max_hp: i32) {
+            let mut b = self.ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+            b.insert_part(
+                self.target,
+                PART_DERIVED,
+                Box::new(Derived {
+                    values: BTreeMap::from([("max_hp".to_string(), i64::from(max_hp))]),
+                }),
+            )
+            .expect("derived part");
+        }
+
+        /// Stamp a live ward instance with `pool` absorb for `duration` ticks
+        /// (merged into any existing status store).
+        fn ward(&mut self, pool: i64, duration: i64) {
+            let mut b = self.ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+            let mut store = b
+                .typed_part::<StatusEffects>(self.target, &PartTypeId::new(PART_STATUS_EFFECTS))
+                .cloned()
+                .unwrap_or_default();
+            store.apply_counting(
+                "Status_Warded",
+                duration,
+                Stacking::Refresh,
+                &[tessera_core::effects::WARD_TAG.to_string()],
+                Modifiers::default(),
+                0,
+                pool,
+            );
+            b.insert_part(self.target, PART_STATUS_EFFECTS, Box::new(store))
+                .expect("status store");
         }
 
         fn hit(&mut self, amount: i32) {
@@ -751,6 +872,16 @@ mod tests {
                 .expect("damage dispatch");
         }
 
+        /// Dispatch a heal request; returns the applied amount the native
+        /// applicator reported on the event.
+        fn heal(&mut self, amount: i32) -> Result<i32, tessera_core::events::EventError> {
+            let outcome = self.ctx.dispatch(Healed::new(self.target, amount))?;
+            Ok(match outcome {
+                EventOutcome::Modified(ev) => ev.amount,
+                _ => amount,
+            })
+        }
+
         fn hp(&self) -> i32 {
             let b = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
             b.typed_part::<Health>(self.target, &PART_HEALTH.into())
@@ -760,6 +891,27 @@ mod tests {
 
         fn deaths(&self) -> u32 {
             *self.deaths.lock().unwrap_or_else(|p| p.into_inner())
+        }
+
+        fn ward_events(&self) -> Vec<(i32, i32)> {
+            self.ward_events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+
+        fn expiries(&self) -> Vec<String> {
+            self.expiries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+
+        fn statuses(&self) -> StatusEffects {
+            let b = self.ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+            b.typed_part::<StatusEffects>(self.target, &PartTypeId::new(PART_STATUS_EFFECTS))
+                .cloned()
+                .unwrap_or_default()
         }
     }
 
@@ -822,5 +974,205 @@ mod tests {
         assert_eq!(h.deaths(), 1);
         h.hit(1);
         assert_eq!(h.deaths(), 1, "a hit on a dead target emits no Death");
+    }
+
+    // ------------------------------------------------------------------
+    // Healed applicator
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn heal_applies_only_the_clamped_amount_and_reports_it() {
+        let mut h = Harness::new(40, None);
+        h.set_max_hp(48);
+
+        // Room is 8 of the requested 12: 8 applied, 4 discarded.
+        assert_eq!(h.heal(12).expect("heal dispatch"), 8);
+        assert_eq!(h.hp(), 48);
+
+        // A heal on a full target applies nothing and reports zero.
+        assert_eq!(h.heal(10).expect("heal dispatch"), 0);
+        assert_eq!(h.hp(), 48, "overheal never pushes past the maximum");
+    }
+
+    #[test]
+    fn heal_never_applies_a_negative_amount_or_revives_the_dead() {
+        let mut h = Harness::new(10, None);
+        h.set_max_hp(48);
+
+        // Negative healing is rejected at the event boundary.
+        let err = h.heal(-5).expect_err("negative heal must be rejected");
+        assert!(err.to_string().contains("negative amount"), "{err}");
+        assert_eq!(h.hp(), 10, "a rejected heal leaves HP untouched");
+
+        // A dead target stays dead: healing never revives.
+        h.hit(500);
+        assert_eq!(h.hp(), 0);
+        assert_eq!(h.heal(20).expect("heal dispatch"), 0);
+        assert_eq!(h.hp(), 0, "no resurrection through healing");
+    }
+
+    #[test]
+    fn heal_fails_closed_without_a_cached_maximum() {
+        let mut h = Harness::new(10, None);
+        // No Derived cache: no declared maximum, so nothing is applied.
+        assert_eq!(h.heal(20).expect("heal dispatch"), 0);
+        assert_eq!(h.hp(), 10);
+    }
+
+    // ------------------------------------------------------------------
+    // Ward before HP, then the HP floor
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn ward_absorbs_before_hp_and_carries_a_partial_hit_into_hp() {
+        let mut h = Harness::new(20, None);
+        h.ward(8, 800);
+
+        // The pool absorbs the whole hit: HP is untouched.
+        h.hit(5);
+        assert_eq!(h.hp(), 20, "ward absorbs before HP");
+        assert_eq!(h.ward_events(), vec![(5, 3)]);
+        assert_eq!(h.deaths(), 0);
+        assert_eq!(h.statuses().value("Status_Warded"), 3);
+
+        // A hit larger than the pool: absorbs the remaining 3, then HP loses
+        // the 7-point remainder.
+        h.hit(10);
+        assert_eq!(h.hp(), 13);
+        assert_eq!(h.ward_events(), vec![(5, 3), (3, 0)]);
+        assert_eq!(h.expiries(), vec!["Status_Warded".to_string()]);
+        assert!(
+            !h.statuses().has("Status_Warded"),
+            "an exhausted pool is removed"
+        );
+        assert_eq!(h.deaths(), 0);
+    }
+
+    #[test]
+    fn ward_precedes_the_last_stand_floor() {
+        let mut h = Harness::new(5, Some(500));
+        h.ward(4, 800);
+        assert_eq!(hp_floor(&h.ctx, h.target), 1);
+
+        // 100 damage: the ward pays 4, 96 reaches HP, and the floor holds the
+        // result at 1 — no Death.
+        h.hit(100);
+        assert_eq!(h.hp(), 1);
+        assert_eq!(h.ward_events(), vec![(4, 0)]);
+        assert_eq!(h.expiries(), vec!["Status_Warded".to_string()]);
+        assert_eq!(h.deaths(), 0);
+        assert!(!h.statuses().has("Status_Warded"));
+    }
+
+    #[test]
+    fn ward_recast_refreshes_duration_and_pool_through_the_applicator() {
+        let mut h = Harness::new(20, None);
+        h.ward(8, 800);
+        h.hit(6);
+        assert_eq!(h.statuses().value("Status_Warded"), 2);
+        assert_eq!(h.hp(), 20);
+
+        // Recast: one instance, duration back to the full window, pool reset.
+        h.ward(8, 800);
+        let store = h.statuses();
+        assert_eq!(store.instances("Status_Warded").len(), 1);
+        assert_eq!(store.value("Status_Warded"), 8);
+        assert_eq!(store.instances("Status_Warded")[0].duration_remaining, 800);
+
+        // The refreshed pool absorbs the next hit in full.
+        h.hit(7);
+        assert_eq!(h.hp(), 20);
+        assert_eq!(h.ward_events(), vec![(6, 2), (7, 1)]);
+        assert_eq!(h.statuses().value("Status_Warded"), 1);
+    }
+
+    #[test]
+    fn a_fully_absorbed_hit_still_resolves_as_a_hit() {
+        let mut broker = EntityBroker::new();
+        let attacker = broker.spawn();
+        let defender = broker.spawn();
+        broker
+            .insert_part(
+                attacker,
+                PART_POSITION,
+                Box::new(Position { x: 1, y: 1 }) as Box<dyn Part>,
+            )
+            .expect("attacker position");
+        broker
+            .insert_part(
+                defender,
+                PART_POSITION,
+                Box::new(Position { x: 2, y: 1 }) as Box<dyn Part>,
+            )
+            .expect("defender position");
+        broker
+            .insert_part(
+                defender,
+                PART_HEALTH,
+                Box::new(Health { hp: 10 }) as Box<dyn Part>,
+            )
+            .expect("defender health");
+        broker
+            .insert_part(
+                attacker,
+                PART_DERIVED,
+                Box::new(Derived {
+                    values: BTreeMap::from([("accuracy".to_string(), 100)]),
+                }),
+            )
+            .expect("attacker accuracy");
+        let mut store = StatusEffects::new();
+        store.apply_counting(
+            "Status_Warded",
+            800,
+            Stacking::Refresh,
+            &[tessera_core::effects::WARD_TAG.to_string()],
+            Modifiers::default(),
+            0,
+            500,
+        );
+        broker
+            .insert_part(defender, PART_STATUS_EFFECTS, Box::new(store))
+            .expect("defender status store");
+
+        let mut ctx = SimContext::new(broker, Zone::default(), SimRng::from_seed(11));
+        tessera_core::combat::install_combat(
+            &mut ctx,
+            tessera_core::combat::CombatTuning::default(),
+        );
+        install_damage_applicator(&mut ctx);
+
+        let hits = Arc::new(Mutex::new(0u32));
+        let hit_sink = hits.clone();
+        ctx.register_observer::<Hit>(LATE, move |_ctx, _ev: &Hit| {
+            *hit_sink.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        });
+        let absorbed = Arc::new(Mutex::new(0i64));
+        let absorbed_sink = absorbed.clone();
+        ctx.register_observer::<WardAbsorbed>(LATE, move |_ctx, ev: &WardAbsorbed| {
+            *absorbed_sink.lock().unwrap_or_else(|p| p.into_inner()) += i64::from(ev.absorbed);
+        });
+
+        for _ in 0..40 {
+            ctx.dispatch(Attack { attacker, defender })
+                .expect("attack dispatch");
+            if *hits.lock().unwrap_or_else(|p| p.into_inner()) > 0 {
+                break;
+            }
+        }
+        assert!(
+            *hits.lock().unwrap_or_else(|p| p.into_inner()) >= 1,
+            "the attack resolved as a hit"
+        );
+        assert!(
+            *absorbed.lock().unwrap_or_else(|p| p.into_inner()) >= 1,
+            "the ward absorbed the hit's damage"
+        );
+        let b = ctx.broker.read().unwrap_or_else(|p| p.into_inner());
+        let hp = b
+            .typed_part::<Health>(defender, &PART_HEALTH.into())
+            .expect("health part")
+            .hp;
+        assert_eq!(hp, 10, "a fully absorbed hit leaves HP untouched");
     }
 }

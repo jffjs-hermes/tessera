@@ -177,7 +177,8 @@ fn spawn_recomputes_exact_derived_values_and_logs_the_event() {
             ("ac".to_string(), 0),
             ("accuracy".to_string(), 0), // 1 + 2*(9-10) + 0 -> invariant floor 0
             ("defense".to_string(), 0),
-            ("dodge".to_string(), 0), // 1 + 2*(9-10) -> floor 0
+            ("dodge".to_string(), 0),    // 1 + 2*(9-10) -> floor 0
+            ("healing".to_string(), 94), // 100 + 3*(8-10)
             ("max_hp".to_string(), 36),
             ("speed".to_string(), 98), // 100 + 2*(9-10), clamped 50..140
         ]),
