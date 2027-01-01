@@ -62,22 +62,20 @@ font8x8 0.3.
 
 ## 4. Workspace layout
 
-Current crates are `tessera-core`, `tessera-render` and `tessera` (binary). Planned shape:
+Current crates are `tessera-core`, `tessera-script`, `tessera-mods`, `tessera-render`, and `tessera` (binary + library surface). World/zone/FOV/pathfinding currently live inside `tessera-core`, and the native game UI lives inside `tessera`:
 
 ```
 crates/
-  tessera-core/     # ECS world, blueprint loader, event bus, turn scheduler, RNG, VFS, tile registry
+  tessera-core/     # ECS world, blueprint loader, event bus, turn scheduler, zones/FOV/path, RNG, VFS, tile registry, saves
   tessera-script/   # Luau runtime, sandboxing, API bindings          (M4)
   tessera-mods/     # discovery, manifests, dependency/load order, patching   (M5)
-  tessera-world/    # map/zone/chunk model, FOV, pathfinding, worldgen hooks  (M6)
-  tessera-render/   # wgpu cell renderer, atlas
-  tessera-ui/       # native in-game UI (world-renderer overlays); egui for dev console/inspector (M7)
-  tessera/          # binary: wires everything; base content loads as a "mod"
+  tessera-render/   # wgpu cell renderer, atlas, dual world/UI profiles
+  tessera/          # binary + harness lib: sim, script bridge, native UI, optional egui devtools
 data/base/          # shipped content, same format as mods
 docs/
 ```
 
-Crates are split when a second consumer or a dependency boundary justifies it, not up front.
+Crates are split when a second consumer or a dependency boundary justifies it, not up front (separate `tessera-world` / `tessera-ui` crates are deferred until needed).
 
 ### Design diagrams
 
@@ -203,7 +201,7 @@ Run as small batches with human review between each.
 - [x] **S1 Stats and derived values:** typed `Attributes`, `Level`, and `Bonuses`; script-owned formulas in `rules/stats.luau`; eager recompute/finalization into cached `Derived`; save rebuild; read-only inspector and console projection.
 - [x] **S2 Melee combat, gear, and Knight:** typed `Attack` resolution through `BeforeHit` and hit/miss/block/crit/damage/death events; named `combat` RNG stream; equipment/inventory and item parts with armor-load speed recompute; Knight/Goblin Raider content; and the seeded doorway/open phase-1 batch harness.
 - [x] **S3 Abilities and statuses:** declarative Knight skills with rank scaling, charges/cooldowns, adjacent/line/area legality, status lifecycle and save persistence, telegraphed wind-ups, cancellation/completion, phase-2 bands, and no-stun-lock verification. Headless traces cover the native/script boundary; the human UI surface remains in S4b.
-- [x] **S4 Skills and progression:** persistent `Progression`, `Teacher`, `Tome`, class/race build and skill-rank state; native validation with Luau cost/discount policy; console character creation/training; v5 save migration; deterministic build decisions and byte-identical replay, including renderable state after load.
+- [x] **S4 Skills and progression:** persistent `Progression`, `Teacher`, `Tome`, class/race build and skill-rank state; native validation with Luau cost/discount policy; console character creation/training; save format v5 (fail-closed rejection of older versions pre-release); deterministic build decisions and byte-identical replay, including renderable state after load.
 - [x] **S4b Game UI shell:** native `wgpu` instanced-cell/glyph-atlas overlays for the HUD, message log, menus, Knight creation, inventory/equipment, ability bar, and adjacent/line/area targeting; save/continue preserves `RenderTile` and drawn cells. `egui` remains the dev console and read-only inspector only.
 - [x] **M8 Field of view:** recursive shadowcasting LOS in `tessera_core::fov::visible_cells`, per-entity visible-set queries, FOV-based AI detection, and player rendering restricted to the native visible set. `tessera-render` remains a pure reader; Luau owns detection policy/tuning while native owns LOS, set ordering, and visibility queries. See [the M8 FOV design](specs/m8-fov.md) and the [FOV flow diagram](design/fov.md).
 

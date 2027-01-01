@@ -1139,6 +1139,22 @@ impl EventBus {
     }
 }
 
+/// Canonical list of core event names that scripts may subscribe to via
+/// `engine.on`. Derived directly from each event's `Event::NAME` so the script
+/// host cannot drift from the typed bus.
+pub const SCRIPT_EVENTS: &[&str] = &[
+    Move::NAME,
+    Attack::NAME,
+    TakeDamage::NAME,
+    ActorTurnStart::NAME,
+    Death::NAME,
+    RecomputeDerived::NAME,
+    RecomputeAbilities::NAME,
+    Xp::NAME,
+    LevelUp::NAME,
+    SkillLearned::NAME,
+];
+
 /// A deterministic 64-bit hash of a stream label, used as the fork label so
 /// distinct systems derive distinct streams from the parent. FNV-1a: fixed
 /// arithmetic, identical on every platform.
@@ -1871,5 +1887,12 @@ mod tests {
             to: Point::new(6, 5),
         });
         assert_eq!(*hit.borrow(), 0);
+    }
+
+    #[test]
+    fn script_events_are_unique_and_non_empty() {
+        assert!(!SCRIPT_EVENTS.is_empty());
+        let unique: BTreeSet<&str> = SCRIPT_EVENTS.iter().copied().collect();
+        assert_eq!(unique.len(), SCRIPT_EVENTS.len());
     }
 }

@@ -142,10 +142,13 @@ pub struct SavedEntity {
     pub parts: Vec<(String, String)>,
 }
 
+type SnapshotFn = Box<dyn Fn(&dyn Part) -> Result<toml::Value, PartError> + Send + Sync>;
+type RestoreFn = Box<dyn Fn(&toml::Value) -> Result<Box<dyn Part>, PartError> + Send + Sync>;
+
 /// How one whitelisted part is snapshotted into and restored from a `toml::Value`.
 pub struct SaveHook {
-    pub snapshot: fn(&dyn Part) -> Result<toml::Value, PartError>,
-    pub restore: fn(&toml::Value) -> Result<Box<dyn Part>, PartError>,
+    pub snapshot: SnapshotFn,
+    pub restore: RestoreFn,
 }
 
 /// A snapshot from a live `dyn Part` into its canonical TOML value, or a
@@ -172,7 +175,56 @@ impl SaveHooks {
         snapshot: fn(&dyn Part) -> Result<toml::Value, PartError>,
         restore: fn(&toml::Value) -> Result<Box<dyn Part>, PartError>,
     ) {
-        self.hooks.insert(id.into(), SaveHook { snapshot, restore });
+        self.hooks.insert(
+            id.into(),
+            SaveHook {
+                snapshot: Box::new(snapshot),
+                restore: Box::new(restore),
+            },
+        );
+    }
+
+    /// Register a typed native part with explicit TOML conversion callbacks.
+    /// Centralizes the `dyn Part` downcast and error reporting so each part
+    /// entry supplies only its own conversion logic.
+    pub fn register_typed<T: Part>(
+        &mut self,
+        id: &'static str,
+        snapshot: impl Fn(&T) -> Result<toml::Value, PartError> + Send + Sync + 'static,
+        restore: impl Fn(&toml::Value) -> Result<Box<dyn Part>, PartError> + Send + Sync + 'static,
+    ) {
+        let type_name = std::any::type_name::<T>();
+        self.hooks.insert(
+            id.into(),
+            SaveHook {
+                snapshot: Box::new(move |part| {
+                    let typed = part
+                        .as_any()
+                        .downcast_ref::<T>()
+                        .ok_or_else(|| not_a(id, type_name))?;
+                    snapshot(typed)
+                }),
+                restore: Box::new(restore),
+            },
+        );
+    }
+
+    /// Register a typed native part whose canonical save payload is its
+    /// `serde::Serialize` / `serde::Deserialize` representation as TOML.
+    pub fn register_serde<T>(&mut self, id: &'static str)
+    where
+        T: Part + serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug,
+    {
+        self.register_typed::<T>(
+            id,
+            |typed| {
+                toml::Value::try_from(typed).map_err(|e| PartError::BuildFailed {
+                    name: id.into(),
+                    msg: e.to_string(),
+                })
+            },
+            move |v| typed_restore::<T>(id, v),
+        );
     }
 
     /// Snapshot a live part into its canonical TOML value. Unknown parts fail
@@ -218,13 +270,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
     let mut hooks = SaveHooks::new();
     let mut script_names = BTreeSet::new();
 
-    hooks.register(
+    hooks.register_typed::<Position>(
         PART_POSITION,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<Position>()
-                .ok_or_else(|| not_a(PART_POSITION, "Position"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([
                 ("x".into(), toml::Value::Integer(p.x as i64)),
                 ("y".into(), toml::Value::Integer(p.y as i64)),
@@ -236,13 +284,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
         },
     );
 
-    hooks.register(
+    hooks.register_typed::<Health>(
         PART_HEALTH,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<Health>()
-                .ok_or_else(|| not_a(PART_HEALTH, "Health"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([(
                 "hp".into(),
                 toml::Value::Integer(p.hp as i64),
@@ -255,13 +299,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
         },
     );
 
-    hooks.register(
+    hooks.register_typed::<ActorEnergy>(
         PART_ENERGY,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<ActorEnergy>()
-                .ok_or_else(|| not_a(PART_ENERGY, "ActorEnergy"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([
                 ("speed".into(), toml::Value::Integer(p.speed as i64)),
                 ("energy".into(), toml::Value::Integer(p.energy)),
@@ -275,13 +315,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
         },
     );
 
-    hooks.register(
+    hooks.register_typed::<Attributes>(
         PART_ATTRIBUTES,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<Attributes>()
-                .ok_or_else(|| not_a(PART_ATTRIBUTES, "Attributes"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([
                 ("might".into(), toml::Value::Integer(p.might)),
                 ("agility".into(), toml::Value::Integer(p.agility)),
@@ -293,13 +329,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
         |v| typed_restore::<Attributes>(PART_ATTRIBUTES, v),
     );
 
-    hooks.register(
+    hooks.register_typed::<Level>(
         PART_LEVEL,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<Level>()
-                .ok_or_else(|| not_a(PART_LEVEL, "Level"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([(
                 "level".into(),
                 toml::Value::Integer(p.level),
@@ -308,33 +340,14 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
         |v| typed_restore::<Level>(PART_LEVEL, v),
     );
 
-    hooks.register(
-        PART_BONUSES,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<Bonuses>()
-                .ok_or_else(|| not_a(PART_BONUSES, "Bonuses"))?;
-            toml::Value::try_from(p).map_err(|e| PartError::BuildFailed {
-                name: PART_BONUSES.into(),
-                msg: e.to_string(),
-            })
-        },
-        |v| typed_restore::<Bonuses>(PART_BONUSES, v),
-    );
+    hooks.register_serde::<Bonuses>(PART_BONUSES);
 
     // Gear build state: the fixed slot map and the ordered pack list are
     // persistent parts (item blueprint ids only — item payloads stay in
     // content, so a save is small and patches apply to it).
-    hooks.register(
+    hooks.register_typed::<Equipment>(
         PART_EQUIPMENT,
-        |part| {
-            let e = part
-                .as_any()
-                .downcast_ref::<Equipment>()
-                .ok_or_else(|| not_a(PART_EQUIPMENT, "Equipment"))?;
-            Ok(crate::items::equipment_to_toml(e))
-        },
+        |e| Ok(crate::items::equipment_to_toml(e)),
         |v| {
             let e = crate::items::equipment_from_toml(v).map_err(|msg| PartError::BuildFailed {
                 name: PART_EQUIPMENT.to_string(),
@@ -344,34 +357,15 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
         },
     );
 
-    hooks.register(
+    hooks.register_typed::<Inventory>(
         PART_INVENTORY,
-        |part| {
-            let i = part
-                .as_any()
-                .downcast_ref::<Inventory>()
-                .ok_or_else(|| not_a(PART_INVENTORY, "Inventory"))?;
-            Ok(crate::items::inventory_to_toml(i))
-        },
+        |i| Ok(crate::items::inventory_to_toml(i)),
         |v| typed_restore::<Inventory>(PART_INVENTORY, v),
     );
 
     // The wielded weapon profile: content state that must survive a save, so a
     // loaded world still knows what its actors swing.
-    hooks.register(
-        PART_WEAPON,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<Weapon>()
-                .ok_or_else(|| not_a(PART_WEAPON, "Weapon"))?;
-            toml::Value::try_from(p).map_err(|e| PartError::BuildFailed {
-                name: PART_WEAPON.into(),
-                msg: e.to_string(),
-            })
-        },
-        |v| typed_restore::<Weapon>(PART_WEAPON, v),
-    );
+    hooks.register_serde::<Weapon>(PART_WEAPON);
 
     // The declarative ability ownership stub and its runtime charge pool:
     // persistent state (the save contract records charges as
@@ -379,13 +373,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
     // campaign-patched demo player survives a save/load with its granted
     // abilities and spent pool intact. Without these hooks every save of a
     // campaign-loaded demo failed with `UnserializablePart(Abilities)`.
-    hooks.register(
+    hooks.register_typed::<Abilities>(
         PART_ABILITIES,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<Abilities>()
-                .ok_or_else(|| not_a(PART_ABILITIES, "Abilities"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([(
                 "list".into(),
                 toml::Value::Array(
@@ -399,13 +389,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
         |v| typed_restore::<Abilities>(PART_ABILITIES, v),
     );
 
-    hooks.register(
+    hooks.register_typed::<crate::abilities::Skills>(
         crate::abilities::PART_SKILLS,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<crate::abilities::Skills>()
-                .ok_or_else(|| not_a(crate::abilities::PART_SKILLS, "Skills"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([(
                 "ranks".into(),
                 toml::Value::Table(toml::map::Map::from_iter(
@@ -421,13 +407,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
     // Progression bookkeeping: experience, unspent points and the study
     // accumulator are persistent build state. The four-field flat table goes
     // through the typed deserializer, so a negative value fails the load.
-    hooks.register(
+    hooks.register_typed::<crate::progression::Progression>(
         crate::progression::PART_PROGRESSION,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<crate::progression::Progression>()
-                .ok_or_else(|| not_a(crate::progression::PART_PROGRESSION, "Progression"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([
                 ("xp".into(), toml::Value::Integer(p.xp)),
                 ("skill_points".into(), toml::Value::Integer(p.skill_points)),
@@ -448,13 +430,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
     // blueprint, so the discount pricing, the teacher syllabus and the race
     // adjustments must be carried in the snapshot or the restored character
     // silently loses its class. One flat table each, typed on restore.
-    hooks.register(
+    hooks.register_typed::<crate::progression::Class>(
         crate::progression::PART_CLASS,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<crate::progression::Class>()
-                .ok_or_else(|| not_a(crate::progression::PART_CLASS, "Class"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([
                 ("name".into(), toml::Value::String(p.name.clone())),
                 (
@@ -474,13 +452,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
         |v| typed_restore::<crate::progression::Class>(crate::progression::PART_CLASS, v),
     );
 
-    hooks.register(
+    hooks.register_typed::<crate::progression::Race>(
         crate::progression::PART_RACE,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<crate::progression::Race>()
-                .ok_or_else(|| not_a(crate::progression::PART_RACE, "Race"))?;
+        |p| {
             let adjustments = p
                 .attribute_adjustments
                 .iter()
@@ -505,13 +479,9 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
         |v| typed_restore::<crate::progression::Race>(crate::progression::PART_RACE, v),
     );
 
-    hooks.register(
+    hooks.register_typed::<crate::progression::Teacher>(
         crate::progression::PART_TEACHER,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<crate::progression::Teacher>()
-                .ok_or_else(|| not_a(crate::progression::PART_TEACHER, "Teacher"))?;
+        |p| {
             Ok(toml::Value::Table(toml::map::Map::from_iter([
                 ("name".into(), toml::Value::String(p.name.clone())),
                 (
@@ -531,46 +501,15 @@ pub fn build_save_hooks(registry: &PartRegistry) -> (SaveHooks, BTreeSet<String>
     // ability id. Snapshotting the typed part keeps its bounds and the typed
     // deserializer's fail-closed restore. The legacy entity-level `Charges`
     // pool is no longer stamped and leaves the whitelist with this increment.
-    hooks.register(
+    hooks.register_serde::<crate::abilities::AbilityResources>(
         crate::abilities::PART_ABILITY_RESOURCES,
-        |part| {
-            let p = part
-                .as_any()
-                .downcast_ref::<crate::abilities::AbilityResources>()
-                .ok_or_else(|| {
-                    not_a(crate::abilities::PART_ABILITY_RESOURCES, "AbilityResources")
-                })?;
-            toml::Value::try_from(p).map_err(|e| PartError::BuildFailed {
-                name: crate::abilities::PART_ABILITY_RESOURCES.into(),
-                msg: e.to_string(),
-            })
-        },
-        |v| {
-            typed_restore::<crate::abilities::AbilityResources>(
-                crate::abilities::PART_ABILITY_RESOURCES,
-                v,
-            )
-        },
     );
 
     // Applied statuses are state of record: the instance snapshot (duration,
     // stack counter, payload value, tags, modifiers) must survive a save so a
     // loaded world keeps its live slows, blinds and stuns. Restore goes through
     // the typed deserializer, so a malformed instance fails closed.
-    hooks.register(
-        PART_STATUS_EFFECTS,
-        |part| {
-            let store = part
-                .as_any()
-                .downcast_ref::<StatusEffects>()
-                .ok_or_else(|| not_a(PART_STATUS_EFFECTS, "StatusEffects"))?;
-            toml::Value::try_from(store.clone()).map_err(|e| PartError::BuildFailed {
-                name: PART_STATUS_EFFECTS.into(),
-                msg: e.to_string(),
-            })
-        },
-        |v| typed_restore::<StatusEffects>(PART_STATUS_EFFECTS, v),
-    );
+    hooks.register_serde::<StatusEffects>(PART_STATUS_EFFECTS);
 
     // Script parts: snapshot generically through the closed PartValue map, and
     // restore by name so an unknown script name on load fails closed.

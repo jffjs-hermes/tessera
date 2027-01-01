@@ -10,6 +10,7 @@
 //! registries in `BTreeMap`/`BTreeSet` (never `HashMap`/`HashSet`) and exposes
 //! no wall-clock or `f32` gameplay values to scripts.
 
+mod bindings;
 pub mod error;
 pub mod host;
 pub mod sandbox;

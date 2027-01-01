@@ -76,9 +76,9 @@ flowchart LR
     Ui --> Render
     Binary --> Ui
 
-    classDef planned stroke-dasharray: 5 5
-    PlannedMods["tessera-mods — planned crate"]:::planned
-    PlannedMods -. future loader boundary .-> Vfs
+    ModsCrate["tessera-mods\nmanifests, load order, patch ops"]
+    Mods --> ModsCrate
+    ModsCrate --> Vfs
 ```
 
-**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `tessera::ui` reads an owned `UiSnapshot`, composes overlays into the same cell frame, and translates keys into plain UI actions without owning simulation state. `fov.rs` owns native LOS and per-entity visible sets; the bridge exposes read-only visibility queries to Luau, whose AI scripts own detection policy. `combat.rs` resolves `Attack` using cached `Derived`/`Combat` inputs and the named `combat` RNG stream; `items.rs` owns persistent equipment/inventory parts; `progression.rs` validates persistent progression parts and dispatches `LevelUp`/`SkillLearned` while Luau supplies costs, discounts, and unlock policy. `save.rs` persists progression/build decisions and restores renderable state. `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` is planned as a separate crate; the current mod loading path is in the existing core/binary code.
+**Legend:** solid arrows are current data/control paths. `EntityBroker`, `Scheduler`, and `EventBus` are owned by the headless `Sim`; `tessera::ui` reads an owned `UiSnapshot`, composes overlays into the same cell frame, and translates keys into plain UI actions without owning simulation state. `fov.rs` owns native LOS and per-entity visible sets; the bridge exposes read-only visibility queries to Luau, whose AI scripts own detection policy. `combat.rs` resolves `Attack` using cached `Derived`/`Combat` inputs and the named `combat` RNG stream; `items.rs` owns persistent equipment/inventory parts; `progression.rs` validates persistent progression parts and dispatches `LevelUp`/`SkillLearned` while Luau supplies costs, discounts, and unlock policy. `save.rs` persists progression/build decisions and restores renderable state. `tessera-render` reads snapshots/cells and does not own simulation state. `tessera-mods` handles mod discovery, manifest validation, load order, and patch application over `Vfs`.
