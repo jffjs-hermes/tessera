@@ -1308,21 +1308,10 @@ impl ScriptHost {
         Ok(t)
     }
 
-    /// Known handler event names for `engine.on` validation (the canonical
-    /// core events shipped by the event bus).
+    /// Known handler event names for `engine.on` validation, sourced directly
+    /// from [`tessera_core::events::SCRIPT_EVENTS`].
     pub fn known_events(&self) -> &'static [&'static str] {
-        &[
-            "Move",
-            "Attack",
-            "TakeDamage",
-            "ActorTurnStart",
-            "Death",
-            "RecomputeDerived",
-            "RecomputeAbilities",
-            "XP",
-            "LevelUp",
-            "SkillLearned",
-        ]
+        tessera_core::events::SCRIPT_EVENTS
     }
 
     /// True when at least one scripted handler is registered for `event`
