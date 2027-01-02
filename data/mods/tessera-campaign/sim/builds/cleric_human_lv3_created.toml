@@ -1,0 +1,19 @@
+# The same level-3 Cleric reached through the creation and purchase seams
+# instead of the blueprint's baked rank table: a Human Cleric created at level 1
+# (six starting points plus the Human bonus), levelled to 3 through the
+# experience path, then the two rank-II/III ladders bought from the divine
+# teacher at the class-discounted price. The runner echoes this section verbatim
+# in the report, so the run is a pure function of the seed and this build state.
+# The final ranks are the reference build's ranks; only the route differs.
+[build]
+id = "cleric_human_lv3_created"
+blueprint = "Cleric"
+policy = "sim/policies/cleric_expert.luau"
+
+[build.progression]
+race = "Race_Human"
+level = 3
+teacher = "Teacher_DivineTutor"
+attribute = "will"
+ranks = { Skill_Restoration = 3, Skill_Aegis = 1, Skill_Radiance = 3, Skill_Devotion = 1 }
+spent = [["Skill_Restoration", 2], ["Skill_Restoration", 3], ["Skill_Radiance", 2], ["Skill_Radiance", 3]]

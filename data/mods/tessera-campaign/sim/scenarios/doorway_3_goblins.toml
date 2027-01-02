@@ -15,3 +15,6 @@ spawn_cells = [[18, 6], [18, 7], [18, 8]]
 
 [band]
 expert = [90, 100]
+# The Cleric row for the same arena: holding the choke point is the strong case
+# for a healer too, and the Balance Summary row asks for the top band.
+cleric = [90, 100]

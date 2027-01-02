@@ -1,0 +1,18 @@
+# Two raiders in the open room: the same clear arena as the three-raider open
+# scenario with one attacker fewer, so the pressure sits between the doorway
+# queue and the full open room.
+[scenario]
+id = "open_2_goblins"
+map = "sim_open"
+turn_cap = 30000
+player_spawn = [3, 7]
+start_alertness = "alerted"
+
+[[enemies]]
+blueprint = "GoblinRaider"
+spawn_cells = [[18, 7], [18, 8]]
+
+[band]
+expert = [90, 100]
+# The Cleric row: two attackers are a fight the healer can hold.
+cleric = [90, 100]

@@ -105,6 +105,21 @@ use handlers::{
     install_recompute_abilities, install_recompute_derived,
 };
 
+/// Cumulative ability-kit metric channels for a sim: how much healing the cast
+/// windows actually restored (after the clamp at maximum HP), how much damage
+/// an absorb pool consumed instead of HP, and how much holy damage was dealt
+/// over the whole run. Integer-only, monotonic, and never saved — these are
+/// observer tallies of what the event bus resolved, not simulation state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KitMetrics {
+    /// HP the heal applicator actually restored (the clamped amount).
+    pub heal_applied: i64,
+    /// Damage an absorb pool consumed before HP was touched.
+    pub ward_absorbed: i64,
+    /// Holy-typed damage dealt to any target.
+    pub holy_damage: i64,
+}
+
 /// The demo simulation harness: entity broker + map + rng + typed event bus +
 /// energy scheduler, plus the deterministic event log.
 ///
@@ -156,6 +171,8 @@ pub struct Sim {
     /// of those the stagger skip seam consumed (the no-stun-lock numerator).
     enemy_turns: u64,
     enemy_skips: u64,
+    /// The ability-kit metric sink the observers in `handlers` tally into.
+    kit_metrics: Arc<Mutex<KitMetrics>>,
     /// The registered `RecomputeDerived` handler id (unregistered/replaced on
     /// a rules reload so the new bridge's handler takes over without stacking).
     #[allow(dead_code)] // registered handler id, kept for reload wiring
@@ -197,11 +214,13 @@ impl Sim {
         // *state*, not wiring, and load re-runs them exactly as zone start.
         let event_lines = Arc::new(Mutex::new(Vec::new()));
         let player_events = Arc::new(Mutex::new(Vec::new()));
+        let kit_metrics = Arc::new(Mutex::new(KitMetrics::default()));
         install_default_handlers(
             &mut ctx,
             bridge.as_ref(),
             event_lines.clone(),
             player_events.clone(),
+            kit_metrics.clone(),
         );
 
         let speed = ctx
@@ -266,6 +285,7 @@ impl Sim {
             player_turns: 0,
             enemy_turns: 0,
             enemy_skips: 0,
+            kit_metrics,
             recompute_handler,
             ability_recompute_handler,
             stats_armed,
@@ -402,6 +422,12 @@ impl Sim {
     /// stagger skip seam consumed (the no-stun-lock ratio numerator).
     pub fn enemy_turns_public(&self) -> (u64, u64) {
         (self.enemy_turns, self.enemy_skips)
+    }
+
+    /// Batch metrics: the ability-kit channels (healing applied, damage a ward
+    /// pool absorbed, holy damage dealt) accumulated since construction.
+    pub fn kit_metrics_public(&self) -> KitMetrics {
+        *self.kit_metrics.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// The accumulated event log, one entry per player action. Deterministic
@@ -707,11 +733,13 @@ impl Sim {
             })?;
         let event_lines = Arc::new(Mutex::new(Vec::new()));
         let player_events = Arc::new(Mutex::new(Vec::new()));
+        let kit_metrics = Arc::new(Mutex::new(KitMetrics::default()));
         install_default_handlers(
             &mut ctx,
             bridge.as_ref(),
             event_lines.clone(),
             player_events.clone(),
+            kit_metrics.clone(),
         );
         let recompute_handler =
             install_recompute_derived(&mut ctx, bridge.as_ref(), scheduler.clone());
@@ -749,6 +777,7 @@ impl Sim {
             player_turns: data.player_turns,
             enemy_turns: 0,
             enemy_skips: 0,
+            kit_metrics,
             recompute_handler,
             ability_recompute_handler,
             stats_armed,
@@ -1128,12 +1157,16 @@ impl Sim {
                         .as_ref()
                         .and_then(|b| b.resolve_script_entity(*target))
                         .or_else(|| Entity::from_bits(*target))?;
+                    // A scripted use names an entity; the aim cell is that
+                    // entity's own cell. Ray and area modes read it (a missing
+                    // aim is a refused cast), and modes that ignore the aim
+                    // are unaffected, so a policy can drive the same line and
+                    // area abilities the player aims by hand.
+                    let at = self.ctx.position(target).map(|p| Point::new(p.x, p.y));
                     return index.map(|i| TurnAction::UseAbilityNamed {
                         index: i as u16,
                         target,
-                        // A scripted use names an entity only; the aim cell is
-                        // the player-input path's.
-                        at: None,
+                        at,
                     });
                 }
                 _ => {}
