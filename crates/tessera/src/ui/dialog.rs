@@ -72,12 +72,32 @@ pub struct PackRow {
     pub name: String,
 }
 
+/// What a class preset starts with, read straight from content: the display
+/// name, the starting kit and the rank-I skill list (`class_skill` first, then
+/// the declared starting skills). Shown beside the class list at creation so a
+/// player picks a class knowing what it carries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassPreview {
+    /// The class blueprint id (`Cleric`).
+    pub id: String,
+    /// The display name content declares (`Cleric`).
+    pub name: String,
+    /// The starting kit: worn items first, then the carried pack, by display
+    /// name.
+    pub kit: Vec<String>,
+    /// The rank-I skills the class starts trained in, by display name.
+    pub skills: Vec<String>,
+}
+
 /// Everything a panel displays, copied out of the read seams by the caller so
 /// the view model itself touches no simulation state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DialogData {
     /// Class blueprint ids in library order.
     pub classes: Vec<String>,
+    /// The starting kit and rank-I skills of each class, in [`Self::classes`]
+    /// order, so a row index selects both.
+    pub class_previews: Vec<ClassPreview>,
     /// Race presets in library order.
     pub races: Vec<RaceOption>,
     /// The occupied equipment slots, canonical order.
@@ -202,7 +222,8 @@ fn creation_view(dialog: &Dialog, data: &DialogData) -> DialogView {
             "step 1/3  class",
             data.classes
                 .iter()
-                .map(|id| DialogLine::row(id.clone()))
+                .enumerate()
+                .map(|(row, id)| DialogLine::row(class_row_label(data, row, id)))
                 .collect::<Vec<_>>(),
             dialog.selection,
         ),
@@ -227,6 +248,9 @@ fn creation_view(dialog: &Dialog, data: &DialogData) -> DialogView {
         ),
     };
     let mut lines = lines;
+    if dialog.step == CreationStep::Class {
+        lines.extend(class_preview_lines(data, dialog.selection));
+    }
     if lines.is_empty() {
         lines.push(DialogLine::hint("nothing to choose"));
     }
@@ -281,6 +305,107 @@ pub fn class_ids(world: &World) -> Vec<String> {
         .filter(|id| tessera_core::progression::blueprint_class(&library, id).is_some())
         .cloned()
         .collect()
+}
+
+/// The class row's label: the declared display name, falling back to the id.
+fn class_row_label(data: &DialogData, row: usize, id: &str) -> String {
+    data.class_previews
+        .get(row)
+        .map(|preview| preview.name.clone())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// The selected class's starting kit and rank-I skills, drawn as dim rows under
+/// the class list so the choice is made knowing what the character carries.
+fn class_preview_lines(data: &DialogData, selected: usize) -> Vec<DialogLine> {
+    let Some(preview) = data.class_previews.get(selected) else {
+        return Vec::new();
+    };
+    let mut lines = vec![DialogLine::hint("")];
+    lines.push(DialogLine::hint(format!("kit: {}", or_none(&preview.kit))));
+    lines.push(DialogLine::hint(format!(
+        "rank I skills: {}",
+        or_none(&preview.skills)
+    )));
+    lines
+}
+
+/// A comma-joined list, or `-` when it is empty.
+fn or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        "-".to_string()
+    } else {
+        items.join(", ")
+    }
+}
+
+/// The starting kit and rank-I skills of every pickable class, in [`class_ids`]
+/// order. Read once under the library lock: the kit comes from the preset's
+/// equipment slots and carried pack, the skills from the preset's `class_skill`
+/// plus its starting list, both rendered by the display name content declares.
+pub fn class_previews(world: &World) -> Vec<ClassPreview> {
+    let library = world.library().read().unwrap_or_else(|p| p.into_inner());
+    library
+        .ids()
+        .filter(|id| tessera_core::progression::blueprint_class(&library, id).is_some())
+        .map(|id| {
+            let class = tessera_core::progression::blueprint_class(&library, id)
+                .unwrap_or_else(|| unreachable!("filtered to class presets"));
+            let Some(blueprint) = library.get(id) else {
+                return ClassPreview {
+                    name: class.name.clone(),
+                    id: id.clone(),
+                    ..ClassPreview::default()
+                };
+            };
+            let equipment = blueprint
+                .part(PART_EQUIPMENT)
+                .cloned()
+                .and_then(|config| config.try_into::<Equipment>().ok())
+                .unwrap_or_default();
+            let mut kit: Vec<String> = EquipmentSlot::ALL
+                .iter()
+                .map(|slot| equipment.slot(*slot))
+                .filter(|item| !item.is_empty())
+                .map(|item| declared_item_name(&library, item))
+                .collect();
+            kit.extend(
+                blueprint
+                    .part(PART_INVENTORY)
+                    .cloned()
+                    .and_then(|config| config.try_into::<Inventory>().ok())
+                    .unwrap_or_default()
+                    .items
+                    .iter()
+                    .map(|item| declared_item_name(&library, item)),
+            );
+            let skills = tessera_core::progression::starting_skills(&class)
+                .iter()
+                .map(|skill| {
+                    tessera_core::progression::blueprint_skill(&library, skill)
+                        .map(|declaration| declaration.name)
+                        .unwrap_or_else(|| skill.clone())
+                })
+                .collect();
+            ClassPreview {
+                id: id.clone(),
+                name: class.name,
+                kit,
+                skills,
+            }
+        })
+        .collect()
+}
+
+/// An item id's declared display name, else the id itself.
+fn declared_item_name(library: &tessera_core::blueprints::BlueprintLibrary, item: &str) -> String {
+    library
+        .get(item)
+        .and_then(|blueprint| blueprint.part("Item"))
+        .and_then(|part| part.get("name"))
+        .and_then(|name| name.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| item.to_string())
 }
 
 /// The pickable race presets in library order. The bare `Race` preset is the
@@ -387,6 +512,7 @@ pub fn data(
         .unwrap_or_default();
     DialogData {
         classes: class_ids(world),
+        class_previews: class_previews(world),
         races: race_options(world),
         equipped: gear.equipped,
         pack: gear.pack,
@@ -542,6 +668,17 @@ mod tests {
     fn data() -> DialogData {
         DialogData {
             classes: vec!["Knight".to_string()],
+            class_previews: vec![ClassPreview {
+                id: "Knight".to_string(),
+                name: "Knight".to_string(),
+                kit: vec!["Longsword".to_string(), "Round Shield".to_string()],
+                skills: vec![
+                    "Chivalry".to_string(),
+                    "Blade".to_string(),
+                    "Shield Craft".to_string(),
+                    "Bulwark".to_string(),
+                ],
+            }],
             races: vec![
                 RaceOption {
                     id: "Race_Human".to_string(),
@@ -633,6 +770,47 @@ mod tests {
         let text = joined(&panel_cells(&view, &a), &a);
         assert!(text.contains("+1 attribute"), "footer: {text}");
         assert!(text.contains(">4. will"), "selection: {text}");
+    }
+
+    #[test]
+    fn the_creation_class_step_shows_the_selected_class_kit_and_rank_one_skills() {
+        let a = atlas();
+        let mut data = data();
+        data.class_previews.push(ClassPreview {
+            id: "Cleric".to_string(),
+            name: "Cleric".to_string(),
+            kit: vec![
+                "Mace".to_string(),
+                "Brigandine".to_string(),
+                "Holy Symbol".to_string(),
+            ],
+            skills: vec![
+                "Restoration".to_string(),
+                "Aegis".to_string(),
+                "Radiance".to_string(),
+                "Devotion".to_string(),
+            ],
+        });
+        data.classes.push("Cleric".to_string());
+        let mut dialog = Dialog::new(PanelKind::Creation, Back::Title);
+        dialog.selection = 1;
+        let view = render(&UiState::Dialog(dialog), &data);
+        let text = joined(&panel_cells(&view, &a), &a);
+        assert!(text.contains("Cleric"), "the class row: {text}");
+        assert!(
+            text.contains("kit: Mace, Brigandine, Holy Symbol"),
+            "the starting kit row: {text}"
+        );
+        assert!(
+            text.contains("rank I skills: Restoration, Aegis, Radiance, Devotion"),
+            "the rank-I skill row: {text}"
+        );
+        // The preview belongs to the class step only: choosing a race drops it.
+        let mut race = Dialog::new(PanelKind::Creation, Back::Title);
+        race.step = CreationStep::Race;
+        race.class_index = 1;
+        let text = joined(&panel_cells(&render(&UiState::Dialog(race), &data), &a), &a);
+        assert!(!text.contains("rank I skills"), "race step: {text}");
     }
 
     #[test]

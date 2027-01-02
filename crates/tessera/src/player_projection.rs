@@ -108,6 +108,23 @@ pub enum Subevent {
         reason: String,
         cells: Vec<Point>,
     },
+    /// A heal that landed on `target`: `requested` was the heal the effect
+    /// asked for, `applied` what the native applicator actually restored. The
+    /// difference is the overheal the player sees as wasted.
+    Heal {
+        target: Entity,
+        requested: i32,
+        applied: i32,
+        cells: Vec<Point>,
+    },
+    /// A live ward pool absorbing part of a hit: `absorbed` came out of the
+    /// pool and `remaining` is the pool left after the step.
+    Ward {
+        target: Entity,
+        absorbed: i32,
+        remaining: i32,
+        cells: Vec<Point>,
+    },
 }
 
 impl Subevent {
@@ -124,7 +141,9 @@ impl Subevent {
             | Subevent::WindupStarted { cells, .. }
             | Subevent::WindupCompleted { cells, .. }
             | Subevent::WindupInterrupted { cells, .. }
-            | Subevent::WindupCancelled { cells, .. } => cells,
+            | Subevent::WindupCancelled { cells, .. }
+            | Subevent::Heal { cells, .. }
+            | Subevent::Ward { cells, .. } => cells,
         }
     }
 
@@ -145,6 +164,8 @@ impl Subevent {
             } => *attacker == entity || *defender == entity,
             Subevent::Damage { target, .. }
             | Subevent::Status { target, .. }
+            | Subevent::Heal { target, .. }
+            | Subevent::Ward { target, .. }
             | Subevent::Death { target, .. } => *target == entity,
             Subevent::Ability { user, target, .. }
             | Subevent::WindupStarted {
@@ -182,6 +203,11 @@ struct TargetOutcome {
     damages: Vec<(String, i32)>,
     /// Display names in first-seen order, deduplicated.
     statuses: Vec<String>,
+    /// The summed `(requested, applied)` heal on this target, when one landed.
+    heal: Option<(i32, i32)>,
+    /// The summed `(absorbed, remaining)` ward step on this target, when a live
+    /// pool paid part of a hit.
+    ward: Option<(i32, i32)>,
     died: bool,
 }
 
@@ -191,12 +217,54 @@ impl TargetOutcome {
             target,
             damages: Vec::new(),
             statuses: Vec::new(),
+            heal: None,
+            ward: None,
             died: false,
         }
     }
 
     fn damage_phrase(&self) -> Option<String> {
         phrase_damages(&self.damages)
+    }
+
+    /// What the heal restored, and the overheal the target could not use: the
+    /// applied amount first, because that is what the player sees on the HP
+    /// chip, then the wasted remainder when there is one.
+    fn heal_phrase(&self) -> Option<String> {
+        self.heal
+            .map(|(requested, applied)| phrase_heal(requested, applied))
+    }
+
+    /// What a live ward absorbed, and the pool left over.
+    fn ward_phrase(&self) -> Option<String> {
+        self.ward
+            .map(|(absorbed, remaining)| phrase_ward(absorbed, remaining))
+    }
+}
+
+/// `restores 8 HP`, `restores 3 HP, 5 wasted`, or `restores no HP, 8 wasted`
+/// when the target was already at its ceiling.
+fn phrase_heal(requested: i32, applied: i32) -> String {
+    let wasted = (requested - applied).max(0);
+    let restored = if applied > 0 {
+        format!("restores {applied} HP")
+    } else {
+        "restores no HP".to_string()
+    };
+    if wasted > 0 {
+        format!("{restored}, {wasted} wasted")
+    } else {
+        restored
+    }
+}
+
+/// `ward absorbs 5 (7 remaining)`, or `ward absorbs 5 and is spent` when the
+/// pool took the hit and ran out.
+fn phrase_ward(absorbed: i32, remaining: i32) -> String {
+    if remaining > 0 {
+        format!("ward absorbs {absorbed} ({remaining} remaining)")
+    } else {
+        format!("ward absorbs {absorbed} and is spent")
     }
 }
 
@@ -369,6 +437,8 @@ pub fn project_resolution(
                 | Subevent::WindupCompleted { .. }
                 | Subevent::WindupInterrupted { .. }
                 | Subevent::WindupCancelled { .. }
+                | Subevent::Heal { .. }
+                | Subevent::Ward { .. }
         )
     })?;
     let involved = subevents.iter().any(|s| s.involves(player));
@@ -399,6 +469,45 @@ pub fn project_resolution(
         Subevent::WindupInterrupted { actor, .. } | Subevent::WindupCancelled { actor, .. } => {
             project_ability(*actor, *actor, true, subevents, names, None)
         }
+        // An effect the turn boundary resolved without a recorded use: a live
+        // regeneration tick or a ward that paid a hit on its own. The target
+        // reads as the subject because no actor is recorded for it.
+        //
+        // A tick that restored nothing (the target is already at its ceiling)
+        // is not observable: nothing changed on any readout, so the channel
+        // stays quiet instead of repeating a wasted-heal line every tick.
+        Subevent::Heal {
+            target,
+            requested,
+            applied,
+            ..
+        } if *applied > 0 => Some(
+            PlayerMessage::new(
+                MessageKind::Ability,
+                format!(
+                    "{}{MESSAGE_SEPARATOR}{}.",
+                    display(names, *target),
+                    phrase_heal(*requested, *applied)
+                ),
+            )
+            .with_target(actor_ref(names, *target)),
+        ),
+        Subevent::Ward {
+            target,
+            absorbed,
+            remaining,
+            ..
+        } => Some(
+            PlayerMessage::new(
+                MessageKind::Ability,
+                format!(
+                    "{}{MESSAGE_SEPARATOR}{}.",
+                    display(names, *target),
+                    phrase_ward(*absorbed, *remaining)
+                ),
+            )
+            .with_target(actor_ref(names, *target)),
+        ),
         _ => None,
     }
 }
@@ -436,6 +545,8 @@ fn project_attack(
         .as_ref()
         .map(|o| o.statuses.clone())
         .unwrap_or_default();
+    let heal = primary.as_ref().and_then(|o| o.heal_phrase());
+    let ward = primary.as_ref().and_then(|o| o.ward_phrase());
     let died = primary.as_ref().map(|o| o.died).unwrap_or(false);
 
     let result = if blocked {
@@ -455,6 +566,12 @@ fn project_attack(
     let mut segments = vec![result];
     if !statuses.is_empty() {
         segments.push(statuses.join(", "));
+    }
+    if let Some(heal) = heal {
+        segments.push(heal);
+    }
+    if let Some(ward) = ward {
+        segments.push(ward);
     }
     if died {
         segments.push(format!("{defender_name} is defeated"));
@@ -563,6 +680,12 @@ fn project_ability(
         if !outcome.statuses.is_empty() {
             segments.push(outcome.statuses.join(", "));
         }
+        if let Some(heal) = outcome.heal_phrase() {
+            segments.push(heal);
+        }
+        if let Some(ward) = outcome.ward_phrase() {
+            segments.push(ward);
+        }
         if outcome.died {
             segments.push(format!("{} is defeated", display(names, outcome.target)));
         }
@@ -578,6 +701,12 @@ fn project_ability(
             }
             if !outcome.statuses.is_empty() {
                 segment.push_str(&format!(" and is {}", outcome.statuses.join(", ")));
+            }
+            if let Some(heal) = outcome.heal_phrase() {
+                segment.push_str(&format!("; {heal}"));
+            }
+            if let Some(ward) = outcome.ward_phrase() {
+                segment.push_str(&format!("; {ward}"));
             }
             if outcome.died {
                 segment.push_str(" and is defeated");
@@ -634,6 +763,26 @@ fn collect_outcomes(
                 if !outcome.statuses.contains(&name) {
                     outcome.statuses.push(name);
                 }
+            }
+            Subevent::Heal {
+                target,
+                requested,
+                applied,
+                ..
+            } => {
+                let outcome = outcome_mut(&mut outcomes, *target);
+                let (was_requested, was_applied) = outcome.heal.unwrap_or((0, 0));
+                outcome.heal = Some((was_requested + requested, was_applied + applied));
+            }
+            Subevent::Ward {
+                target,
+                absorbed,
+                remaining,
+                ..
+            } => {
+                // A second absorption in one action keeps the last pool
+                // reading: that is the value the status chip shows afterwards.
+                outcome_mut(&mut outcomes, *target).ward = Some((*absorbed, *remaining));
             }
             Subevent::Death { target, .. } => outcome_mut(&mut outcomes, *target).died = true,
             _ => {}
@@ -717,6 +866,7 @@ mod tests {
                 "Ability_RaiseShield".to_string(),
                 "Raise Shield".to_string(),
             );
+            abilities.insert("Ability_Mend".to_string(), "Mend".to_string());
             let mut statuses = BTreeMap::new();
             statuses.insert("Status_Staggered".to_string(), "Staggered".to_string());
             statuses.insert("Status_Raised".to_string(), "Raised".to_string());
@@ -1382,6 +1532,166 @@ mod tests {
         assert!(project_resolution(&orphan, entity(PLAYER), true).is_none());
     }
 
+    /// A heal the applicator resolved: what the effect asked for and what it
+    /// restored, on `target`.
+    fn heal(target: Entity, requested: i32, applied: i32) -> Subevent {
+        Subevent::Heal {
+            target,
+            requested,
+            applied,
+            cells: vec![p(2, 2)],
+        }
+    }
+
+    /// A live ward pool paying part of a hit on `target`.
+    fn ward(target: Entity, absorbed: i32, remaining: i32) -> Subevent {
+        Subevent::Ward {
+            target,
+            absorbed,
+            remaining,
+            cells: vec![p(2, 2)],
+        }
+    }
+
+    #[test]
+    fn a_self_heal_reads_the_applied_amount_and_the_overheal_it_wasted() {
+        let msg = project(
+            TurnAction::UseAbility {
+                target: entity(PLAYER),
+            },
+            true,
+            &[
+                Subevent::Ability {
+                    user: entity(PLAYER),
+                    ability: "Ability_Mend".to_string(),
+                    target: entity(PLAYER),
+                    cells: vec![p(2, 2)],
+                },
+                heal(entity(PLAYER), 8, 5),
+            ],
+            true,
+        )
+        .expect("a visible heal projects");
+        assert_eq!(
+            msg.text, "Knight uses Mend - restores 5 HP, 3 wasted.",
+            "the applied amount leads and the overheal is named"
+        );
+        assert_eq!(msg.kind, MessageKind::Ability);
+
+        // A heal into a full pool restored nothing and wasted all of it.
+        let wasted = project(
+            TurnAction::UseAbility {
+                target: entity(PLAYER),
+            },
+            true,
+            &[
+                Subevent::Ability {
+                    user: entity(PLAYER),
+                    ability: "Ability_Mend".to_string(),
+                    target: entity(PLAYER),
+                    cells: vec![p(2, 2)],
+                },
+                heal(entity(PLAYER), 8, 0),
+            ],
+            true,
+        )
+        .expect("projected");
+        assert_eq!(wasted.text, "Knight uses Mend - restores no HP, 8 wasted.");
+
+        // A heal that fit entirely reads without a wasted clause.
+        let clean = project(
+            TurnAction::UseAbility {
+                target: entity(PLAYER),
+            },
+            true,
+            &[
+                Subevent::Ability {
+                    user: entity(PLAYER),
+                    ability: "Ability_Mend".to_string(),
+                    target: entity(PLAYER),
+                    cells: vec![p(2, 2)],
+                },
+                heal(entity(PLAYER), 4, 4),
+            ],
+            true,
+        )
+        .expect("projected");
+        assert_eq!(clean.text, "Knight uses Mend - restores 4 HP.");
+    }
+
+    #[test]
+    fn a_ward_reads_what_it_absorbed_and_the_pool_it_has_left() {
+        let msg = project(
+            TurnAction::Attack(entity(GOBLIN)),
+            true,
+            &[
+                Subevent::Hit {
+                    attacker: entity(PLAYER),
+                    defender: entity(GOBLIN),
+                    cells: vec![p(2, 2), p(3, 2)],
+                },
+                Subevent::Damage {
+                    target: entity(GOBLIN),
+                    amount: 5,
+                    dtype: "blunt".to_string(),
+                    cells: vec![p(3, 2)],
+                },
+                ward(entity(GOBLIN), 5, 7),
+            ],
+            true,
+        )
+        .expect("projected");
+        assert_eq!(
+            msg.text,
+            "Knight attacks Goblin - 5 blunt damage; ward absorbs 5 (7 remaining)."
+        );
+
+        // A pool that took the whole hit and ran out says it is spent.
+        let spent = project(
+            TurnAction::Attack(entity(GOBLIN)),
+            true,
+            &[
+                Subevent::Hit {
+                    attacker: entity(PLAYER),
+                    defender: entity(GOBLIN),
+                    cells: vec![p(2, 2), p(3, 2)],
+                },
+                ward(entity(GOBLIN), 4, 0),
+            ],
+            true,
+        )
+        .expect("projected");
+        assert_eq!(
+            spent.text, "Knight attacks Goblin - no damage; ward absorbs 4 and is spent.",
+            "the absorb step is reported even when no HP damage landed"
+        );
+    }
+
+    #[test]
+    fn a_standalone_heal_tick_reads_only_when_it_restored_hp() {
+        // A regeneration tick resolves with no recorded use: the target reads
+        // as the subject.
+        let names = Names::new();
+        let tick = [heal(entity(PLAYER), 4, 4)];
+        let msg = project_resolution(&tick, entity(PLAYER), true).expect("a live tick projects");
+        assert_eq!(msg.text, "Knight - restores 4 HP.");
+        assert!(names.entity(entity(PLAYER)).is_some());
+
+        // A tick into a full pool changed nothing, so it stays silent.
+        let wasted = [heal(entity(PLAYER), 4, 0)];
+        assert!(
+            project_resolution(&wasted, entity(PLAYER), true).is_none(),
+            "a tick that restored nothing is not observable"
+        );
+
+        // A standalone ward step (no recorded attacker use) reads as its own
+        // line, so an absorption is never silently lost.
+        let absorbed = [ward(entity(PLAYER), 3, 9)];
+        let msg =
+            project_resolution(&absorbed, entity(PLAYER), true).expect("an absorption projects");
+        assert_eq!(msg.text, "Knight - ward absorbs 3 (9 remaining).");
+    }
+
     /// Every player-visible message must draw in the game UI. The atlas the UI
     /// panels build carries printable ASCII plus the box glyphs; an unsupported
     /// rune (a typographic dash, say) would fall back to the unknown-glyph
@@ -1441,7 +1751,7 @@ mod tests {
             cells: vec![p(2, 2), p(3, 2)],
         };
 
-        let cases: [Option<PlayerMessage>; 12] = [
+        let cases: [Option<PlayerMessage>; 15] = [
             attack(&[hit(entity(GOBLIN)), damage(entity(GOBLIN), 4, "slash")]),
             attack(&[Subevent::Missed {
                 attacker: entity(PLAYER),
@@ -1524,6 +1834,18 @@ mod tests {
                 None,
                 entity(PLAYER),
             ),
+            // The heal/ward templates: applied plus wasted, and the absorb
+            // step with the pool it leaves.
+            ability(
+                &[
+                    used("Ability_Mend", entity(PLAYER)),
+                    heal(entity(PLAYER), 8, 5),
+                ],
+                Some("Ability_Mend"),
+                entity(PLAYER),
+            ),
+            attack(&[hit(entity(GOBLIN)), ward(entity(GOBLIN), 4, 0)]),
+            project_resolution(&[ward(entity(PLAYER), 3, 9)], entity(PLAYER), true),
         ];
 
         let mut checked = 0;
@@ -1544,6 +1866,6 @@ mod tests {
             }
             checked += 1;
         }
-        assert_eq!(checked, 12, "every player template is covered");
+        assert_eq!(checked, 15, "every player template is covered");
     }
 }
