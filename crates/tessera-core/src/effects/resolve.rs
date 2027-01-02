@@ -11,6 +11,7 @@ use crate::events::{
     StatusApplied, TakeDamage, TileEntry, UseAbility,
 };
 use crate::kinds::{Ability, AbilityTarget, Status};
+use crate::targeting::{PART_TARGET_POLICY, TargetPolicy};
 use crate::windup::{PART_WINDUP, PendingWindup, WindUp, WindupStarted};
 
 use super::modifiers::Modifiers;
@@ -131,7 +132,7 @@ pub(super) fn resolve_use_ability(
     // Read the telegraph declaration (if any) and the targeting mode before
     // touching resources: a malformed ability, an insane reach or a target
     // outside the native legal set cancels the use (fail-closed, no draw).
-    let (windup, target_mode) = {
+    let (windup, target_mode, policy) = {
         let lib = library.read().unwrap_or_else(|p| p.into_inner());
         let Some(bp) = lib.get(&ev.ability) else {
             return HandlerAction::Cancel;
@@ -149,6 +150,14 @@ pub(super) fn resolve_use_ability(
                 Err(_) => return HandlerAction::Cancel,
             },
         };
+        let policy = match bp.part(PART_TARGET_POLICY) {
+            None => None,
+            Some(cfg) => match parse_part::<TargetPolicy>(PART_TARGET_POLICY, cfg) {
+                Ok(policy) => Some(policy),
+                // A malformed relation policy fails closed.
+                Err(_) => return HandlerAction::Cancel,
+            },
+        };
         let windup = match bp.part(PART_WINDUP) {
             None => None,
             Some(cfg) => match parse_part::<WindUp>(PART_WINDUP, cfg) {
@@ -157,7 +166,7 @@ pub(super) fn resolve_use_ability(
                 Err(_) => return HandlerAction::Cancel,
             },
         };
-        (windup, target_mode)
+        (windup, target_mode, policy)
     };
 
     // The resource gate runs before the telegraph starts: a use with no ready
@@ -167,15 +176,36 @@ pub(super) fn resolve_use_ability(
         return HandlerAction::Cancel;
     }
 
-    // The ranged modes are legal-only: the target the policy chose must be in
-    // the native legal set for the chosen aim cell.
-    if matches!(
+    // Target legality: an authored `parts.TargetPolicy` gates every mode (the
+    // actor for a self-only use, the enumerated set for the others). Without
+    // the part the ranged modes keep the unchanged default policy and the
+    // entity-select modes keep the caller's target, exactly as before.
+    let ranged = matches!(
         target_mode,
         AbilityTarget::Line { .. } | AbilityTarget::Area { .. }
-    ) {
-        match ctx.legal_targets(ev.user, target_mode, ev.at) {
+    );
+    if ranged {
+        let policy = policy
+            .map(TargetPolicy::relation_policy)
+            .unwrap_or(TargetPolicy::default_policy());
+        match ctx.legal_targets_filtered(ev.user, target_mode, ev.at, policy) {
             Ok(legal) if legal.contains(&ev.target) => {}
             _ => return HandlerAction::Cancel,
+        }
+    } else if let Some(policy) = policy {
+        let legal = match target_mode {
+            AbilityTarget::Adjacent => ctx
+                .legal_targets_filtered(
+                    ev.user,
+                    AbilityTarget::Adjacent,
+                    ev.at,
+                    policy.relation_policy(),
+                )
+                .unwrap_or_default(),
+            _ => vec![ev.user],
+        };
+        if !legal.contains(&ev.target) {
+            return HandlerAction::Cancel;
         }
     }
 
@@ -214,11 +244,18 @@ struct AbilityNumbers {
     damage: Option<(i64, i64)>,
     mult: i64,
     dtype: String,
+    /// The attribute the declared hit scales with (the strike chain adds its
+    /// modifier); empty when the ability declares no damage.
+    stat: String,
     cooldown: i64,
     /// The declaration forces a critical (the `parts.Damage.forced_crit` key):
     /// the combat table's `crit_percent` applies on top of `mult`. Structural,
     /// read from the blueprint (never cached), like `has_damage`.
     forced_crit: bool,
+    /// The declared hit bypasses the accuracy/AC term and the block step, so it
+    /// resolves through the damage chain with no opposed roll. Structural, read
+    /// from the blueprint.
+    ignores_ac: bool,
     /// The rank-scaled ward step the rules handler cached (`0` when the
     /// ability declares no scaling); the applied pool is the effect's declared
     /// base plus this step.
@@ -252,15 +289,19 @@ fn effective_numbers(
         damage: None,
         mult: 100,
         dtype: String::new(),
+        stat: String::new(),
         cooldown: 0,
         forced_crit: false,
+        ignores_ac: false,
         ward: 0,
     };
     if let Some(decl) = declaration {
         numbers.cooldown = decl.cooldown;
         numbers.mult = if decl.mult == 0 { 100 } else { decl.mult };
         numbers.dtype = decl.dtype;
+        numbers.stat = decl.stat;
         numbers.forced_crit = decl.forced_crit;
+        numbers.ignores_ac = decl.ignores_ac;
         if decl.has_damage {
             numbers.damage = Some((decl.lo, decl.hi));
         }
@@ -360,11 +401,21 @@ pub(super) fn resolve_ability_now(
             Err(_) => return HandlerAction::Cancel,
         },
     };
+    // The authored relation policy (absent keeps the unchanged default). The
+    // ranged modes enumerate through it, so a friendly-only or self-only
+    // declaration never resolves a target outside its policy.
+    let relation_policy = match bp.part(PART_TARGET_POLICY) {
+        None => TargetPolicy::default_policy(),
+        Some(cfg) => match parse_part::<TargetPolicy>(PART_TARGET_POLICY, cfg) {
+            Ok(policy) => policy.relation_policy(),
+            Err(_) => return HandlerAction::Cancel,
+        },
+    };
     let targets: Vec<Entity> = if matches!(
         target_mode,
         AbilityTarget::Line { .. } | AbilityTarget::Area { .. }
     ) {
-        match ctx.legal_targets(user, target_mode, at) {
+        match ctx.legal_targets_filtered(user, target_mode, at, relation_policy) {
             Ok(legal) if !legal.is_empty() => legal,
             _ => return HandlerAction::Cancel,
         }
@@ -453,10 +504,31 @@ pub(super) fn resolve_ability_now(
             let stream = ctx.stream(COMBAT_STREAM_LABEL);
             let span = ((hi - lo) + 1).max(1) as u32;
             let rolled = lo + i64::from(stream.below(span));
-            let mut amount = rolled * numbers.mult / 100;
-            if numbers.forced_crit {
-                amount = amount * crit_percent(&lib) / 100;
-            }
+            let amount = if numbers.ignores_ac {
+                // The armor-defeating strike: the declared hit lands with no
+                // accuracy/AC term and no block step, then resolves the
+                // ordinary damage chain — stat modifier, a declared critical,
+                // the defender's per-type resistance and threshold.
+                let tuning = crate::combat::tuning_from_library(&lib);
+                let dtype = crate::combat::DamageType::from_str(&numbers.dtype)
+                    .unwrap_or(crate::combat::DamageType::Generic);
+                let defender = crate::combat::defender_combat(ctx, target);
+                crate::combat::damage_amount(
+                    &tuning,
+                    rolled * numbers.mult / 100,
+                    crate::combat::attribute_value(ctx, user, &numbers.stat),
+                    0,
+                    numbers.forced_crit,
+                    defender.resist_of(dtype),
+                    defender.threshold_of(dtype),
+                )
+            } else {
+                let mut amount = rolled * numbers.mult / 100;
+                if numbers.forced_crit {
+                    amount = amount * crit_percent(&lib) / 100;
+                }
+                amount
+            };
             let _ = ctx.dispatch(TakeDamage {
                 target,
                 amount: i32::try_from(amount).unwrap_or(i32::MAX),

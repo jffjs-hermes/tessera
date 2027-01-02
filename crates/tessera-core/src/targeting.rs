@@ -32,6 +32,7 @@
 //! missing aim for a ray is an error, never an empty-but-successful query.
 
 use hecs::Entity;
+use serde::Deserialize;
 use thiserror::Error;
 
 use crate::ecs::PartTypeId;
@@ -50,6 +51,89 @@ pub const PART_TEAM: &str = "Team";
 #[serde(deny_unknown_fields)]
 pub struct Team {
     pub id: String,
+}
+
+/// `parts.TargetPolicy`: an ability's authored relation choice. When the part
+/// is absent the native default applies unchanged (the hostile policy above:
+/// allies and enemies, never the actor), so existing content keeps its
+/// behavior; an ability that declares the part gates every mode through it.
+pub const PART_TARGET_POLICY: &str = "TargetPolicy";
+
+/// The three authored relation choices. The vocabulary is closed and
+/// lowercase: an unknown name is a load error, never a silent fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RelationKind {
+    /// The actor alone (a self-buff or self-heal). Spelled `self` in content;
+    /// renamed because the variant name is a Rust keyword.
+    #[serde(rename = "self")]
+    Actor,
+    /// The actor and its allies, never enemies.
+    Friendly,
+    /// Allies and enemies, never the actor unless `self_ok` says so.
+    Hostile,
+}
+
+impl RelationKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            RelationKind::Actor => "self",
+            RelationKind::Friendly => "friendly",
+            RelationKind::Hostile => "hostile",
+        }
+    }
+
+    /// Whether the relation naturally includes the actor.
+    fn includes_self(self) -> bool {
+        match self {
+            RelationKind::Actor | RelationKind::Friendly => true,
+            RelationKind::Hostile => false,
+        }
+    }
+}
+
+/// `parts.TargetPolicy = { relation = "self" }`: the authored relation policy
+/// of one ability's use, applied to every targeting mode (the actor for
+/// `user`, the enumerated set for `adjacent`/`line`/`area`).
+///
+/// `self_ok` is an optional override: when absent the relation's own default
+/// decides (self/friendly accept the actor, hostile refuses it), so the common
+/// declarations stay one field long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetPolicy {
+    pub relation: RelationKind,
+    #[serde(default)]
+    pub self_ok: Option<bool>,
+}
+
+impl TargetPolicy {
+    /// The relation set this policy admits.
+    pub fn relation_policy(self) -> RelationPolicy {
+        let self_target = self.self_ok.unwrap_or(self.relation.includes_self());
+        match self.relation {
+            RelationKind::Actor => RelationPolicy {
+                self_target,
+                allies: false,
+                enemies: false,
+            },
+            RelationKind::Friendly => RelationPolicy {
+                self_target,
+                allies: true,
+                enemies: false,
+            },
+            RelationKind::Hostile => RelationPolicy {
+                self_target,
+                allies: true,
+                enemies: true,
+            },
+        }
+    }
+
+    /// The policy of an ability that declares none: the unchanged default.
+    pub fn default_policy() -> RelationPolicy {
+        RelationPolicy::default()
+    }
 }
 
 /// Why a target query could not be answered. Every variant is fail-closed:

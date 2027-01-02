@@ -513,6 +513,12 @@ pub struct AbilityDeclaration {
     pub forced_crit: bool,
     /// The declared damage type (empty when there is no damage part).
     pub dtype: String,
+    /// The stat the declared hit scales with (empty when there is no damage
+    /// part).
+    pub stat: String,
+    /// Whether the declared hit bypasses the accuracy/AC term and the block
+    /// step (the armor-defeating strike).
+    pub ignores_ac: bool,
     pub per_rank: BTreeMap<String, i64>,
     /// The one-time rank-threshold steps (rank + deltas).
     pub thresholds: Vec<RankThreshold>,
@@ -544,7 +550,9 @@ impl AbilityDeclaration {
             decl.mult = dmg.mult;
             decl.acc_bonus = dmg.acc_bonus;
             decl.dtype = dmg.dtype;
+            decl.stat = dmg.stat;
             decl.forced_crit = dmg.forced_crit;
+            decl.ignores_ac = dmg.ignores_ac;
         }
         if let Some(cfg) = bp.part(PART_SCALING) {
             let scaling: Scaling = cfg.clone().try_into().ok()?;

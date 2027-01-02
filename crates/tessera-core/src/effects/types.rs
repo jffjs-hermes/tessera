@@ -128,6 +128,13 @@ pub struct Damage {
     /// roll is never consulted — this is a declaration, not a chance.
     #[serde(default)]
     pub forced_crit: bool,
+    /// Resolve the strike as one that cannot be defended against by armor:
+    /// no accuracy/AC hit term and no block step, so the declared range lands
+    /// on its own. Resistance, threshold and a declared critical still apply
+    /// through the ordinary damage chain. `false` keeps the plain declarative
+    /// roll unchanged.
+    #[serde(default)]
+    pub ignores_ac: bool,
 }
 
 /// The neutral damage multiplier for a `parts.Damage` that omits `mult`.

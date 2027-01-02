@@ -114,6 +114,15 @@ pub fn register_all(registry: &mut PartRegistry) -> Result<(), PartError> {
     // The relation source for target legality (optional on content; absent
     // means "hostile to everyone else").
     crate::kinds::register::<crate::targeting::Team>(registry, crate::targeting::PART_TEAM)?;
+    // The authored relation policy of an ability's use (optional; absent keeps
+    // the native default policy).
+    crate::kinds::register::<crate::targeting::TargetPolicy>(
+        registry,
+        crate::targeting::PART_TARGET_POLICY,
+    )?;
+    // The weapon-family training declaration of a skill (optional; absent means
+    // the content trains nothing).
+    crate::kinds::register::<crate::combat::Training>(registry, crate::combat::PART_TRAINING)?;
     Ok(())
 }
 
