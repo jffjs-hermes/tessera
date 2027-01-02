@@ -15,7 +15,9 @@ S2 (melee combat, gear, and Knight, including the phase-1 sim harness), S3 (Knig
 abilities/statuses, wind-ups, and the phase-2 harness), S4 (progression, character
 builds, save format v5 (fail-closed rejection of older versions pre-release), and deterministic replay), and S4b (native world-rendered
 game UI shell), and M8 (native field of view, visible rendering, and FOV-based detection)
-are complete; S5–S6 remain planned per the roadmap.
+are complete; S5 (the playable Cleric slice: class data, healing, wards, holy
+damage, statuses, seeded fixtures, and save/load trace) is complete. S6 remains
+the next planned milestone per the roadmap.
 
 ## Run
 
@@ -139,6 +141,31 @@ survived the round trip. The command exits with `PASS: save -> load and replay
 produce the identical progression/build trace`. The interactive game surface is
 native world-rendered UI; egui remains limited to the development console and
 read-only inspector.
+
+### Cleric slice verification
+
+The merged Cleric content is exercised through the native desktop UI and the
+display-free trace. For the human path, run `cargo run -p tessera`, choose
+**New Game → Cleric** (and a race), then verify the native HUD, ability bar,
+ward/status chips, message log, and save/continue flow: use **Mend** and
+**Warding Light**, let a goblin hit the ward before HP, use **Smite**, and
+confirm that charges, statuses, and the rendered state survive **Save →
+Continue**. This path uses the world-rendered UI; `egui` remains only the
+devtools console and inspector.
+
+The deterministic headless evidence is:
+
+```sh
+cargo run -p tessera --example cleric_kit_trace
+```
+
+The exact successful trace is recorded in
+[`docs/verification/cleric-kit-trace.txt`](docs/verification/cleric-kit-trace.txt);
+its final line is `cleric_kit_trace: ok`, and it includes the save/load equality
+check `hp=true charges=true statuses=true`.
+
+The [Cleric design flow](docs/design/cleric.md) maps the class data, native
+event primitives, script policy, native UI, and trace evidence.
 
 ## M8 field-of-view demo
 

@@ -28,7 +28,7 @@ flowchart TD
     subgraph Screens["UiState screens"]
         Title["Title / Continue"]
         Pause["Pause"]
-        Creation["Character creation\nKnight / class / race"]
+        Creation["Character creation\nKnight / Cleric / class / race"]
         Inventory["Inventory / inspect / wield"]
         Targeting["Ability bar + targeting\nadjacent / line / area"]
     end

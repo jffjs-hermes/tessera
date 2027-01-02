@@ -1,0 +1,48 @@
+$ cargo run -p tessera --example cleric_kit_trace
+ranks: restoration=3 aegis=1 radiance=3 devotion=1
+declared Ability_Mend: charges 3 recharge 2500 cooldown 0 | no rank scaling
+declared Ability_WardingLight: charges 2 recharge 2000 cooldown 0 | cache charges 2 recharge 2000 cooldown 0 damage 0..0 mult 100 acc 0 ward 0
+declared Ability_Smite: charges 4 recharge 700 cooldown 0 | no rank scaling
+declared Ability_BlindingFlash: charges 0 recharge 0 cooldown 2000 | no rank scaling
+declared Ability_Renewal: charges 0 recharge 0 cooldown 3500 | no rank scaling
+declared Ability_Blessing: charges 0 recharge 0 cooldown 3000 | no rank scaling
+declared Ability_ConsecratedWeapon: charges 0 recharge 0 cooldown 1500 | no rank scaling
+max_hp=48
+after spawn: heal_applied=0 ward_absorbed=0 holy_damage=0
+
+-- Mend (35% of max HP, clamped at the ceiling) --
+use 1: resolved=true hp 1 -> 17 charges=2
+use 2 (near full): resolved=true hp 46 -> 48 charges=1
+
+-- Warding Light (absorb pool, spent before HP) --
+first use: resolved=true warded=true pool=8 charges=1
+after the raider's turn: hp 48 -> 48 pool_left=2
+after the ward: heal_applied=18 ward_absorbed=6 holy_damage=0
+
+-- Smite (holy, ignores armor, four charges) --
+use 1: resolved=true raider hp 34 -> 23 charges=3
+
+-- Renewal (regeneration window, flat cooldown) --
+use: resolved=true regenerating=true
+tick 1: hp 1 -> 2 regenerating=true
+tick 2: hp 2 -> 3 regenerating=true
+tick 3: hp 3 -> 4 regenerating=true
+tick 4: hp 4 -> 5 regenerating=true
+after the renewal: heal_applied=22 ward_absorbed=8 holy_damage=11
+
+-- save / load --
+saved metrics: heal_applied=22 ward_absorbed=8 holy_damage=11
+saved 1187 bytes at clock 511
+loaded hp=5 (saved 5) charges=[1, 1, 3] (saved [1, 1, 3])
+save/load equality: hp=true charges=true statuses=true
+loaded metrics (fresh tally): heal_applied=0 ward_absorbed=0 holy_damage=0
+resume: hp 5 -> 6 heal_applied=1
+
+-- event log tail --
+EVENT TakeDamage target=4294967296 amount=2 dtype=slash
+EVENT RecomputeDerived entity=4294967296
+SCRIPT Attack attacker=4294967297 defender=4294967296 passed
+SCRIPT Attack attacker=4294967297 defender=4294967296 passed
+bogling tweak: attack on defender 4294967296
+EVENT Wait tick=511
+cleric_kit_trace: ok

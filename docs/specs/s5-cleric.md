@@ -1,7 +1,12 @@
 # S5 — Cleric: heals, wards, holy damage, Devotion (spec)
 
-Status: research/spec, implementation-ready. Authoritative over any earlier Cleric notes.
-Written fresh against `origin/main` (36610ff, "decompose hot modules, deduplicate save hooks, unify deferred queues").
+Status: implemented on `main` (2027-01-02). This document records the approved
+behavioral contract; the merged implementation and runnable evidence are linked
+from [the Cleric design flow](../design/cleric.md) and the
+[exact headless trace](../verification/cleric-kit-trace.txt).
+The pre-implementation baseline sections below remain useful for provenance;
+where they say a capability is missing or planned, the merged implementation
+and the verification links take precedence.
 Product owner: moto. Unresolved product questions are escalated, not guessed.
 
 ## 0. Clean start and scope

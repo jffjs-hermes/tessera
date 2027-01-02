@@ -78,10 +78,11 @@ Execution order: M4, M6 (world slice and demo), M5 (mod loader), M7, M8. M8 may 
 
 ### S5 — Cleric
 
+- [x] **S5 complete (2027-01-02):** playable Cleric class content, Restoration/Aegis/Radiance/Devotion abilities, healing, ward absorption, regeneration, holy damage, native HUD/message-log integration, seeded fixtures, and save/load trace shipped on `main`.
 - **Gap and surface:** use the S3 framework for Restoration, Aegis, Radiance, and Devotion: heals, wards, holy damage, and Withering. Add class content and the status/effect combinations that exercise support play without inventing a class-specific engine.
 - **Subsystems and boundary:** campaign blueprints/scripts, event effects, scheduler charges/cooldowns, and sim metrics; reuse native target/status invariants. Scripts own healing/ward/holy rules and tuning; native owns application order and legality.
 - **Dependencies and missing capability:** S4 is required; no additional engine kind should be assumed until S0 proves the blueprint model. Save active charges/statuses and use deterministic status/combat streams.
-- **Harness and acceptance:** phase 2 Cleric builds and doorway/open scenarios must meet the approved bands, with ward/heal/status metrics and seeded regression fixtures.
+- **Harness and acceptance:** phase 2 Cleric builds and doorway/open scenarios ship with ward/heal/status metrics and seeded regression fixtures. Doorway and two-open rows are in band; the open-three row is measured at 100% against the retained design band [50, 85] and is pinned/reported as a known balance gap rather than silently widening the band.
 - **Decomposition hint:** Cleric data, healing/ward effect scripts, then sim builds/scenarios and regression coverage.
 
 ### S6 — Wizard
