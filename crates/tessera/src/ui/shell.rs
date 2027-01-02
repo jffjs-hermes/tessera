@@ -208,14 +208,37 @@ fn hud_cells(snapshot: &UiSnapshot, atlas: &Atlas) -> Vec<Cell> {
         atlas,
     ));
 
-    // Status chips: one `id xN NGT` group per live status, in sorted id order.
+    // Ward readout: the absorb pool the damage applicator consumes before HP.
+    // Read-only — the chip reflects the live ward status's payload, and reads
+    // as a dim zero when no ward is up.
+    let ward_text = format!("WARD {}", p.ward);
+    out.extend(panel::text_line(
+        dense(104),
+        row,
+        dense(8),
+        &ward_text,
+        if p.ward > 0 { TEXT } else { DIM },
+        PANEL_BG,
+        atlas,
+    ));
+
+    // Status chips: one `name [pool] xN NGT` group per live status, in sorted
+    // id order. The name is the one content declares, so a chip reads
+    // `Blinded`/`Regenerating` rather than its blueprint id.
     let chips = if snapshot.statuses.is_empty() {
         "no statuses".to_string()
     } else {
         snapshot
             .statuses
             .iter()
-            .map(|s| format!("{} x{} {}GT", s.id, s.stacks, s.remaining))
+            .map(|s| {
+                let pool = if s.value > 0 {
+                    format!(" {} ", s.value)
+                } else {
+                    " ".to_string()
+                };
+                format!("{}{pool}x{} {}GT", s.name, s.stacks, s.remaining)
+            })
             .collect::<Vec<_>>()
             .join("  ")
     };
@@ -533,6 +556,7 @@ mod tests {
                 level: 3,
                 x: 4,
                 y: 5,
+                ward: 0,
                 derived: vec![
                     ("max_hp", 99),
                     ("accuracy", 4),
@@ -544,8 +568,10 @@ mod tests {
             },
             statuses: vec![StatusChip {
                 id: "Status_Staggered".to_string(),
+                name: "Staggered".to_string(),
                 stacks: 1,
                 remaining: 12,
+                value: 0,
             }],
             abilities: vec![AbilitySlot {
                 slot: 0,
@@ -727,6 +753,51 @@ mod tests {
     }
 
     #[test]
+    fn the_hud_draws_the_ward_chip_read_only() {
+        let a = atlas();
+        let mut snapshot = sample_snapshot();
+        snapshot.statuses = vec![
+            StatusChip {
+                id: "Status_Warded".to_string(),
+                name: "Warded".to_string(),
+                stacks: 1,
+                remaining: 800,
+                value: 12,
+            },
+            StatusChip {
+                id: "Status_Blinded".to_string(),
+                name: "Blinded".to_string(),
+                stacks: 1,
+                remaining: 300,
+                value: 0,
+            },
+        ];
+        snapshot.player.ward = 12;
+        let frame = compose(&world_cells(&a), &snapshot, &a);
+        // The ward readout sits on the HUD row, right of the turn clock.
+        let ward = row_text(&a, &frame, 104, HUD_ROW, 8);
+        assert_eq!(ward.trim(), "WARD 12", "ward readout: {ward:?}");
+        // Status chips read their declared names, and a pool status shows its
+        // remaining pool beside the name.
+        let chips = row_text(&a, &frame, 2, STATUS_ROW, 40);
+        assert!(
+            chips.starts_with("Warded 12 x1 800GT"),
+            "warded chip: {chips:?}"
+        );
+        assert!(chips.contains("Blinded x1 300GT"), "blind chip: {chips:?}");
+        // The chip row and the ward readout are view-only: composing twice from
+        // the same snapshot produces identical cells.
+        let again = compose(&world_cells(&a), &snapshot, &a);
+        for (f, s) in frame.ui.iter().zip(again.ui.iter()) {
+            assert_eq!(
+                (f.x, f.y, f.glyph, f.fg, f.bg),
+                (s.x, s.y, s.glyph, s.fg, s.bg),
+                "the ward readout is deterministic"
+            );
+        }
+    }
+
+    #[test]
     fn a_hud_row_keeps_the_accepted_line_spacing() {
         let a = atlas();
         let frame = compose(&world_cells(&a), &sample_snapshot(), &a);
@@ -747,10 +818,7 @@ mod tests {
         let a = atlas();
         let frame = compose(&world_cells(&a), &sample_snapshot(), &a);
         let chips = row_text(&a, &frame, 2, STATUS_ROW, 12);
-        assert!(
-            chips.starts_with("Status_Staggered x1"),
-            "chip row: {chips:?}"
-        );
+        assert!(chips.starts_with("Staggered x1"), "chip row: {chips:?}");
         // The newest log line sits on the last interior row of the column.
         let last = ui_text(
             &a,

@@ -19,7 +19,7 @@ use tessera_core::effects::{
     StatusEffects,
 };
 use tessera_core::events::{Health, PART_HEALTH, PART_POSITION, Position};
-use tessera_core::kinds::{Ability, AbilityKind, AbilityTarget};
+use tessera_core::kinds::{Ability, AbilityKind, AbilityTarget, Status};
 use tessera_core::stats::{DerivedStat, Level, PART_LEVEL};
 use tessera_core::turns::TURN_THRESHOLD;
 use tessera_core::world::World;
@@ -72,6 +72,9 @@ pub struct PlayerView {
     pub level: i64,
     pub x: i32,
     pub y: i32,
+    /// The absorb pool left on the player's live ward status (`0` when no ward
+    /// is up). Read-only: the damage applicator is the only writer.
+    pub ward: i64,
     /// The six computed derived stats, in their canonical order.
     pub derived: Vec<(&'static str, i64)>,
 }
@@ -87,12 +90,18 @@ impl PlayerView {
     }
 }
 
-/// One live status instance group: id, stack count, remaining game time.
+/// One live status instance group: id, display name, stack count, remaining
+/// game time and any pool-style payload the chip shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusChip {
+    /// The status blueprint id (`Status_Blinded`).
     pub id: String,
+    /// The display name content declares (`Blinded`).
+    pub name: String,
     pub stacks: i64,
     pub remaining: i64,
+    /// The instance's pool payload: the absorb pool left on a ward, else `0`.
+    pub value: i64,
 }
 
 /// One selectable ability-bar entry: an ability whose declaration is active,
@@ -196,6 +205,9 @@ pub fn build(sim: &Sim, world: &World) -> UiSnapshot {
         let guard = sim.broker().read().unwrap_or_else(|p| p.into_inner());
         read_player(&guard, player)
     };
+    // Status chip labels come from content, read after the broker lock is
+    // released so a redraw never holds two content locks at once.
+    let statuses = with_status_names(world, statuses);
     let abilities = ability_slots(
         world,
         &granted,
@@ -253,12 +265,17 @@ fn read_player(
         .map(|h| h.hp as i64)
         .unwrap_or(0);
     let derived = b.typed_part::<Derived>(player, &PartTypeId::new(PART_DERIVED));
+    let store = b
+        .typed_part::<StatusEffects>(player, &PartTypeId::new(PART_STATUS_EFFECTS))
+        .cloned()
+        .unwrap_or_default();
     let view = PlayerView {
         hp,
         max_hp: derived
             .map(|d| d.values.get(DerivedStat::MaxHp.as_str()).copied())
             .unwrap_or(None)
             .unwrap_or(hp),
+        ward: store.value(WARD_STATUS),
         level: b
             .typed_part::<Level>(player, &PartTypeId::new(PART_LEVEL))
             .map(|l| l.level)
@@ -281,23 +298,21 @@ fn read_player(
             })
             .collect(),
     };
-    let statuses = b
-        .typed_part::<StatusEffects>(player, &PartTypeId::new(PART_STATUS_EFFECTS))
-        .map(|s| {
-            s.statuses()
-                .filter(|id| !s.instances(id).is_empty())
-                .map(|id| StatusChip {
-                    id: id.clone(),
-                    stacks: s.stacks(id),
-                    remaining: s
-                        .instances(id)
-                        .first()
-                        .map(|i| i.duration_remaining)
-                        .unwrap_or(0),
-                })
-                .collect()
+    let statuses = store
+        .statuses()
+        .filter(|id| !store.instances(id).is_empty())
+        .map(|id| StatusChip {
+            id: id.clone(),
+            name: String::new(),
+            stacks: store.stacks(id),
+            remaining: store
+                .instances(id)
+                .first()
+                .map(|i| i.duration_remaining)
+                .unwrap_or(0),
+            value: store.value(id),
         })
-        .unwrap_or_default();
+        .collect();
 
     let resources = b
         .typed_part::<AbilityResources>(player, &PartTypeId::new(PART_ABILITY_RESOURCES))
@@ -307,6 +322,34 @@ fn read_player(
         .map(|a| a.list.clone())
         .unwrap_or_default();
     (view, statuses, granted, resources)
+}
+
+/// The status id whose pool payload is the absorb pool the HUD reads.
+const WARD_STATUS: &str = "Status_Warded";
+
+/// Copy the declared display name onto every chip. An id content does not
+/// resolve keeps the id itself, so a chip never draws blank.
+fn with_status_names(world: &World, mut chips: Vec<StatusChip>) -> Vec<StatusChip> {
+    let library = world.library().read().unwrap_or_else(|p| p.into_inner());
+    for chip in &mut chips {
+        chip.name = status_name(&library, &chip.id);
+    }
+    chips
+}
+
+/// A status id's declared display name, else the id itself.
+fn status_name(library: &BlueprintLibrary, id: &str) -> String {
+    let Some(blueprint) = library.get(id) else {
+        return id.to_string();
+    };
+    let Some(config) = blueprint.part("Status") else {
+        return id.to_string();
+    };
+    config
+        .clone()
+        .try_into::<Status>()
+        .map(|status| status.name)
+        .unwrap_or_else(|_| id.to_string())
 }
 
 /// Project the granted ability list into bar slots, keeping only the
@@ -475,6 +518,23 @@ mod tests {
         assert_eq!(mode_label(&AbilityTarget::Adjacent), "adjacent");
         assert_eq!(mode_label(&AbilityTarget::Line { range: 7 }), "line 7");
         assert_eq!(mode_label(&AbilityTarget::Area { radius: 1 }), "area 1");
+    }
+
+    #[test]
+    fn a_status_chip_label_falls_back_to_its_id_when_content_lacks_it() {
+        let library = BlueprintLibrary::new();
+        assert_eq!(status_name(&library, "Status_Missing"), "Status_Missing");
+        let chips = with_status_names(
+            &World::new(),
+            vec![StatusChip {
+                id: "Status_Blinded".to_string(),
+                name: String::new(),
+                stacks: 1,
+                remaining: 300,
+                value: 0,
+            }],
+        );
+        assert_eq!(chips[0].name, "Status_Blinded");
     }
 
     #[test]

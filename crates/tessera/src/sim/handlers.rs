@@ -83,7 +83,7 @@ pub(super) fn install_default_handlers(
         .and_then(|values| tessera_core::combat::CombatTuning::from_values(&values).ok())
         .unwrap_or_default();
     let library = bridge.and_then(|b| b.world()).map(|w| w.library().clone());
-    install_base_combat(ctx, combat_tuning, library);
+    install_base_combat(ctx, combat_tuning, library, player_events.clone());
     // The headless event-log mapping: deterministic `EVENT TakeDamage` /
     // `EVENT ApplyStatus` lines for the declarative ability path (the
     // `EVENT UseAbility` turn line is logged by the sim on the action turn).
@@ -378,6 +378,17 @@ fn install_player_capture(ctx: &mut SimContext, events: Arc<Mutex<Vec<Subevent>>
                 cells: cells_of(ctx, &[ev.actor]),
             });
     });
+    let sink = events.clone();
+    ctx.register_observer::<tessera_core::events::WardAbsorbed>(LATE, move |ctx, ev| {
+        sink.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::Ward {
+                target: ev.target,
+                absorbed: ev.absorbed,
+                remaining: ev.remaining,
+                cells: cells_of(ctx, &[ev.target]),
+            });
+    });
     let sink = events;
     ctx.register_observer::<tessera_core::windup::WindupCancelled>(LATE, move |ctx, ev| {
         sink.lock()
@@ -617,13 +628,14 @@ fn install_base_combat(
     ctx: &mut SimContext,
     tuning: tessera_core::combat::CombatTuning,
     library: Option<Arc<RwLock<tessera_core::blueprints::BlueprintLibrary>>>,
+    player_events: Arc<Mutex<Vec<Subevent>>>,
 ) {
     // The ordered attack pipeline: `Attack` legality (EARLY) and resolution
     // (NORMAL) — hit, block, damage rolls on the named combat stream. The
     // library lets the resolution read declarative parts (a mark bonus).
     tessera_core::combat::install_combat_with_library(ctx, tuning, library);
     install_damage_applicator(ctx);
-    install_heal_applicator(ctx);
+    install_heal_applicator(ctx, player_events);
 }
 
 /// Register the native `TakeDamage` applicator: consume the live ward pool
@@ -699,10 +711,16 @@ fn install_damage_applicator(ctx: &mut SimContext) {
 /// rewrite `Healed.amount` to the applied amount so observers read what was
 /// actually restored. A target at or below zero HP is never healed; an entity
 /// with no cached maximum (no `Derived` part) fails closed with zero applied.
-fn install_heal_applicator(ctx: &mut SimContext) {
+///
+/// The applicator also records the pair the player projection reads: the
+/// amount the effect asked for and the amount it actually restored. The event
+/// itself only carries the applied value after the rewrite, so the requested
+/// amount has to be captured here, where it is still known.
+fn install_heal_applicator(ctx: &mut SimContext, player_events: Arc<Mutex<Vec<Subevent>>>) {
     use tessera_core::effects::{heal_applied, max_hp};
     use tessera_core::events::{Healed, Health, PART_HEALTH};
-    ctx.register::<Healed>(NORMAL, |ctx, ev| {
+    ctx.register::<Healed>(NORMAL, move |ctx, ev| {
+        let requested = ev.amount;
         let applied = match max_hp(ctx, ev.target) {
             Some(cap) => {
                 let mut b = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
@@ -718,6 +736,15 @@ fn install_heal_applicator(ctx: &mut SimContext) {
             None => 0,
         };
         ev.amount = applied;
+        player_events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Subevent::Heal {
+                target: ev.target,
+                requested,
+                applied,
+                cells: cells_of(ctx, &[ev.target]),
+            });
         HandlerAction::Continue
     });
 }
@@ -796,7 +823,7 @@ mod tests {
             }
             let mut ctx = SimContext::new(broker, Zone::default(), SimRng::from_seed(7));
             install_damage_applicator(&mut ctx);
-            install_heal_applicator(&mut ctx);
+            install_heal_applicator(&mut ctx, Arc::new(Mutex::new(Vec::new())));
             let deaths = Arc::new(Mutex::new(0));
             let sink = deaths.clone();
             ctx.register_observer::<Death>(LATE, move |_ctx, _ev: &Death| {
