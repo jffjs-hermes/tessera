@@ -114,6 +114,7 @@ fn changing_a_build_decision_changes_the_trace() {
             progression: Some(BuildProgression {
                 race: "Race_Human".to_string(),
                 level: 5,
+                teacher: None,
                 ranks: dwarf
                     .build
                     .progression
@@ -229,6 +230,7 @@ fn applying_a_preset_does_not_advance_any_rng_stream() {
     let preset = BuildProgression {
         race: "Race_Dwarf".to_string(),
         level: 5,
+        teacher: None,
         ranks: BTreeMap::from([
             ("Skill_Blade".to_string(), 3),
             ("Skill_ShieldCraft".to_string(), 3),

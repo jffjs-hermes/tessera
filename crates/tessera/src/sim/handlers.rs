@@ -12,7 +12,7 @@ use tessera_core::world::{RenderTile, World};
 use crate::player_projection::{ContentNames, Subevent};
 use crate::scripting::{ScriptBridge, entity_to_id, int_params};
 
-use super::PlayerAction;
+use super::{KitMetrics, PlayerAction};
 
 /// Deterministic headless action script. One 12-step cycle: `[right, right,
 /// down, down, wait, bash, right, wait × 5]`. Within a few steps the player
@@ -59,7 +59,13 @@ pub(super) fn install_default_handlers(
     bridge: Option<&ScriptBridge>,
     event_lines: Arc<Mutex<Vec<String>>>,
     player_events: Arc<Mutex<Vec<Subevent>>>,
+    kit_metrics: Arc<Mutex<KitMetrics>>,
 ) {
+    // The ability-kit metric channels: three LATE observers tally what the
+    // native applicators resolved (the heal clamp's applied amount, the absorb
+    // pool's consumed amount, and holy-typed damage). Observers only, so the
+    // resolution path is untouched.
+    install_kit_metrics(ctx, kit_metrics);
     // Content-level collision + occupancy: cancel any Move whose target is
     // not walkable, or whose target is already occupied by a live actor other
     // than the mover. This is the shipped cancellation handler.
@@ -399,6 +405,33 @@ fn install_player_capture(ctx: &mut SimContext, events: Arc<Mutex<Vec<Subevent>>
                 reason: ev.reason.as_str().to_string(),
                 cells: cells_of(ctx, &[ev.actor]),
             });
+    });
+}
+
+/// Register the ability-kit metric observers. Each one reads the event the
+/// native applicator already rewrote, so the tallies report what actually
+/// resolved rather than what was requested:
+///
+/// - `Healed` carries the **applied** amount after the clamp at maximum HP;
+/// - `WardAbsorbed` carries what the absorb pool consumed before HP;
+/// - `TakeDamage` reports holy damage through its declared damage type, which
+///   is how a smite or a consecrated blow is told apart from steel.
+fn install_kit_metrics(ctx: &mut SimContext, metrics: Arc<Mutex<KitMetrics>>) {
+    let sink = metrics.clone();
+    ctx.register_observer::<tessera_core::events::Healed>(LATE, move |_ctx, ev| {
+        sink.lock().unwrap_or_else(|p| p.into_inner()).heal_applied += i64::from(ev.amount);
+    });
+    let sink = metrics.clone();
+    ctx.register_observer::<tessera_core::events::WardAbsorbed>(LATE, move |_ctx, ev| {
+        sink.lock().unwrap_or_else(|p| p.into_inner()).ward_absorbed += i64::from(ev.absorbed);
+    });
+    ctx.register_observer::<TakeDamage>(LATE, move |_ctx, ev: &TakeDamage| {
+        if ev.dtype == "holy" {
+            metrics
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .holy_damage += i64::from(ev.amount);
+        }
     });
 }
 

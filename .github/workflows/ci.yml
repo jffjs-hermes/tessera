@@ -30,6 +30,11 @@ jobs:
       # Record the vendored Luau version linked by tessera-script (spec §2.2,
       # §8.2) so luau0-src drift between cache misses is visible in build output.
       - run: cargo run -p tessera-script --example print_luau_version
+      # The headless Cleric kit trace: heal/ward/holy resolution, the ability-kit
+      # metric channels and the save/load round trip, ending with the
+      # `cleric_kit_trace: ok` line. Runs against the shipped data pack, so a
+      # content or resolver regression fails the step before review.
+      - run: cargo run -q -p tessera --example cleric_kit_trace
 
   # M7 Card E: prove the feature-gated egui devtools build cannot rot (spec §4.3).
   # A default build asserts the opposite — that egui is absent from the lock

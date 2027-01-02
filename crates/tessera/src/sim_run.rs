@@ -31,6 +31,9 @@ use crate::scripting::ScriptBridge;
 
 /// The prototype's stalemate cap: 120 game turns = 12 000 game-time units.
 pub const MAX_TURNS: i64 = 120;
+/// How many consecutive player turns may leave the clock unchanged before the
+/// batch reports a refused-action loop instead of spinning silently.
+pub const NO_PROGRESS_TURNS: u32 = 8;
 /// Game-time units per turn (the scheduler clock's units).
 pub const TURN_UNITS: i64 = 100;
 
@@ -237,6 +240,11 @@ pub struct BuildProgression {
     /// The character level established through the experience threshold path.
     #[serde(default = "default_build_level")]
     pub level: i64,
+    /// The teacher the recorded purchases buy from. Absent means the master
+    /// blade stub the campaign's martial builds use; a class whose ladder the
+    /// blade master does not teach names its own teacher here.
+    #[serde(default)]
+    pub teacher: Option<String>,
     /// The final learned rank per `Skill_*` id, checked after the purchases.
     #[serde(default)]
     pub ranks: BTreeMap<String, i64>,
@@ -275,6 +283,13 @@ pub struct RunResult {
     pub enemy_skips: i64,
     /// `enemy_skips * 100 / enemy_turns` (integer; 0 when no enemy acted).
     pub stagger_lock_pct: i64,
+    /// HP the heal applicator actually restored in this run (the clamped
+    /// amount, so overheal is not counted).
+    pub heal_applied: i64,
+    /// Damage an absorb pool consumed instead of HP in this run.
+    pub ward_absorbed: i64,
+    /// Holy-typed damage dealt in this run (smites and consecrated blows).
+    pub holy_damage: i64,
 }
 
 impl RunResult {
@@ -284,7 +299,8 @@ impl RunResult {
         format!(
             "{{\"run\":{},\"win\":{},\"turns\":{},\"hp_left_pct\":{},\
              \"damage_dealt\":{},\"damage_taken\":{},\"kills\":{},\"stalemate\":{},\
-             \"enemy_turns\":{},\"enemy_skips\":{},\"stagger_lock_pct\":{}}}",
+             \"enemy_turns\":{},\"enemy_skips\":{},\"stagger_lock_pct\":{},\
+             \"heal_applied\":{},\"ward_absorbed\":{},\"holy_damage\":{}}}",
             self.run,
             self.win,
             self.turns,
@@ -295,7 +311,10 @@ impl RunResult {
             self.stalemate,
             self.enemy_turns,
             self.enemy_skips,
-            self.stagger_lock_pct
+            self.stagger_lock_pct,
+            self.heal_applied,
+            self.ward_absorbed,
+            self.holy_damage
         )
     }
 }
@@ -414,6 +433,7 @@ pub fn run_one(
     let cap_ticks = MAX_TURNS * TURN_UNITS;
     let mut stalemate = false;
     let mut win = false;
+    let mut stalled = 0u32;
     loop {
         let b = broker.read().unwrap_or_else(|p| p.into_inner());
         let player_dead = hp_of(&b, player).map(|h| h <= 0).unwrap_or(true);
@@ -435,7 +455,24 @@ pub fn run_one(
             stalemate = true;
             break;
         }
+        // A turn that leaves the clock exactly where it was made no progress:
+        // a policy that keeps queuing a refused action (an ability the actor
+        // cannot legally use) would otherwise spin here forever. Fail loudly
+        // instead of hanging the batch.
+        let before = sim.ticks();
         sim.policy_turn()?;
+        if sim.ticks() == before {
+            stalled += 1;
+            anyhow::ensure!(
+                stalled <= NO_PROGRESS_TURNS,
+                "{} run {}: {NO_PROGRESS_TURNS} consecutive player turns left the clock \
+                 unchanged (the policy is queuing actions the sim refuses)",
+                scenario.id,
+                run + 1
+            );
+        } else {
+            stalled = 0;
+        }
     }
 
     let b = broker.read().unwrap_or_else(|p| p.into_inner());
@@ -447,6 +484,7 @@ pub fn run_one(
         .count() as i64;
     let ticks = sim.ticks() as i64;
     let (enemy_turns, enemy_skips) = sim.enemy_turns_public();
+    let kit = sim.kit_metrics_public();
     Ok(RunResult {
         run,
         win,
@@ -467,6 +505,9 @@ pub fn run_one(
         } else {
             0
         },
+        heal_applied: kit.heal_applied,
+        ward_absorbed: kit.ward_absorbed,
+        holy_damage: kit.holy_damage,
     })
 }
 
@@ -524,6 +565,7 @@ pub fn apply_build_progression(
         "preset level {level} but the experience path reached {reached}"
     );
 
+    let teacher = preset.teacher.as_deref().unwrap_or(BUILD_TEACHER);
     for (skill, target) in &preset.spent {
         let target = *target;
         anyhow::ensure!(
@@ -536,7 +578,7 @@ pub fn apply_build_progression(
                 break;
             }
             let out = sim
-                .train_rank(world, BUILD_TEACHER, skill)
+                .train_rank(world, teacher, skill)
                 .map_err(|e| anyhow::anyhow!("purchase '{skill}' to rank {target}: {e}"))?;
             anyhow::ensure!(
                 out.rank == current + 1,
@@ -638,10 +680,16 @@ fn progression_json(p: &BuildProgression) -> String {
         Some(a) => format!("\"{a}\""),
         None => "null".to_string(),
     };
+    let teacher = match &p.teacher {
+        Some(t) => format!("\"{t}\""),
+        None => "null".to_string(),
+    };
     format!(
-        "{{\"race\":\"{}\",\"level\":{},\"attribute\":{},\"ranks\":{{{}}},\"spent\":[{}]}}",
+        "{{\"race\":\"{}\",\"level\":{},\"teacher\":{},\"attribute\":{},\
+         \"ranks\":{{{}}},\"spent\":[{}]}}",
         p.race,
         p.level,
+        teacher,
         attribute,
         ranks.join(","),
         spent.join(",")
@@ -659,6 +707,11 @@ pub struct SimSummary {
     pub mean_hp_left_pct: i64,
     /// Aggregate no-stun-lock metric over the batch (skips / enemy turns).
     pub stagger_lock_pct: i64,
+    /// Batch totals for the ability-kit channels: healing applied, damage a
+    /// ward pool absorbed, and holy damage dealt.
+    pub heal_applied: i64,
+    pub ward_absorbed: i64,
+    pub holy_damage: i64,
 }
 
 impl SimSummary {
@@ -705,6 +758,9 @@ impl SimSummary {
             } else {
                 0
             },
+            heal_applied: results.iter().map(|r| r.heal_applied).sum(),
+            ward_absorbed: results.iter().map(|r| r.ward_absorbed).sum(),
+            holy_damage: results.iter().map(|r| r.holy_damage).sum(),
         }
     }
 
@@ -712,14 +768,18 @@ impl SimSummary {
         format!(
             "{{\"summary\":true,\"runs\":{},\"wins\":{},\"win_rate\":{},\
              \"mean_turns\":{},\"median_turns\":{},\"mean_hp_left_pct\":{},\
-             \"stagger_lock_pct\":{}}}",
+             \"stagger_lock_pct\":{},\"heal_applied\":{},\"ward_absorbed\":{},\
+             \"holy_damage\":{}}}",
             self.runs,
             self.wins,
             self.win_rate_pct,
             self.mean_turns,
             self.median_turns,
             self.mean_hp_left_pct,
-            self.stagger_lock_pct
+            self.stagger_lock_pct,
+            self.heal_applied,
+            self.ward_absorbed,
+            self.holy_damage
         )
     }
 }

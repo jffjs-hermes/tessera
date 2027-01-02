@@ -1,0 +1,9 @@
+# The reference level-3 Cleric build for the batch scenarios: the Cleric
+# blueprint already carries level 3 with Restoration III / Aegis I / Radiance III
+# / Devotion I and the seven-ability kit, so no progression preset is needed.
+# The policy is chosen here, and it is the measured-band policy: the ability set
+# the Balance Summary rows were taken with, minus Blessing.
+[build]
+id = "cleric_human_lv3"
+blueprint = "Cleric"
+policy = "sim/policies/cleric_expert.luau"
