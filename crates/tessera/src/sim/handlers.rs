@@ -425,12 +425,24 @@ fn install_kit_metrics(ctx: &mut SimContext, metrics: Arc<Mutex<KitMetrics>>) {
     ctx.register_observer::<tessera_core::events::WardAbsorbed>(LATE, move |_ctx, ev| {
         sink.lock().unwrap_or_else(|p| p.into_inner()).ward_absorbed += i64::from(ev.absorbed);
     });
+    let sink = metrics.clone();
     ctx.register_observer::<TakeDamage>(LATE, move |_ctx, ev: &TakeDamage| {
         if ev.dtype == "holy" {
-            metrics
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .holy_damage += i64::from(ev.amount);
+            sink.lock().unwrap_or_else(|p| p.into_inner()).holy_damage += i64::from(ev.amount);
+        }
+    });
+    // Explicit per-ability cast counters: a LATE observer only sees resolved
+    // (non-cancelled) uses, so these count what the native resolver committed.
+    ctx.register_observer::<tessera_core::events::UseAbility>(LATE, move |_ctx, ev| {
+        let mut sink = metrics.lock().unwrap_or_else(|p| p.into_inner());
+        match ev.ability.as_str() {
+            "Ability_Mend" => sink.mend_uses += 1,
+            "Ability_Renewal" => sink.renewal_uses += 1,
+            "Ability_WardingLight" => sink.warding_light_uses += 1,
+            "Ability_Smite" => sink.smite_uses += 1,
+            "Ability_BlindingFlash" => sink.blinding_flash_uses += 1,
+            "Ability_ConsecratedWeapon" => sink.consecrated_weapon_uses += 1,
+            _ => {}
         }
     });
 }

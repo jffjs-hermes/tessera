@@ -1,17 +1,19 @@
 -- tessera-api: 1
 -- The reference (expert) Cleric policy: hold the line, heal, ward, smite.
 --
--- The prototype's cleric bot, transcribed as a declarative rule list:
---   1. Below ~50% HP, heal: Mend while it has a charge, Renewal (the
+-- The prototype's cleric bot, exercised across the whole combat kit:
+--   1. Below ~60% HP, heal: Mend while it has a charge, Renewal (the
 --      regeneration window) while Mend is recharging.
---   2. Before engagement -- no adjacent foe -- put Warding Light up, so the
---      absorb pool is live when the raiders arrive.
---   3. Smite the lowest-HP foe inside the smite line's reach; ties resolve by
---      entity id because the candidate scan is id-ordered and the comparison
---      is strict.
---   4. Otherwise attack an adjacent foe, and with nothing adjacent, wait: the
---      Cleric holds its ground and lets the raiders come to it, exactly like
---      the reference Knight line.
+--   2. Approach prep: Renewal and Consecrated Weapon go up as the pack closes
+--      (their windows outlast the approach), and Warding Light is timed to
+--      land when the raiders are near, so the absorb pool is live on arrival
+--      instead of expiring while the pack is still crossing the room.
+--   3. In melee: Blinding Flash the lowest-HP adjacent foe when the burst is
+--      ready, then Smite the lowest-HP foe inside the smite line's reach; ties
+--      resolve by entity id because the candidate scan is id-ordered and the
+--      comparison is strict.
+--   4. Otherwise attack an adjacent foe, and with nothing adjacent, wait or
+--      close to engagement: the Cleric steps toward the nearest foe.
 --
 -- Blessing is deliberately never cast: the measured balance bands are the
 -- ability set without it.
@@ -123,11 +125,13 @@ engine.on("ActorTurnStart", engine.NORMAL, function(ev)
 
   local health = engine.get_part(me, "Health")
   local derived = engine.get_part(me, "Derived")
+  local statuses = engine.get_part(me, "StatusEffects")
   local hp = health and health.hp or 0
   local max_hp = derived and derived.max_hp or 1
+  local ward = statuses and statuses["Status_Warded.value"] or 0
 
-  -- 1. Heal below ~50%: the mend charge first, the regeneration window second.
-  if hp * 100 < max_hp * 50 then
+  -- 1. Heal below ~60%: the mend charge first, the regeneration window second.
+  if hp * 100 < max_hp * 60 then
     if engine.ability_ready(me, "Ability_Mend") then
       engine.use_ability(me, "Ability_Mend", me)
       return true
@@ -138,25 +142,45 @@ engine.on("ActorTurnStart", engine.NORMAL, function(ev)
     end
   end
 
-  -- 2. Ward before engagement: nothing adjacent and the shield is ready.
-  if adjacent == 0 and engine.ability_ready(me, "Ability_WardingLight") then
+  -- 2. Approach prep, timed so each window is live when the pack arrives.
+  -- Renewal opens first (longest window), Consecrated Weapon next, and the
+  -- ward is cast last at six cells (800 GT) so it cannot expire in transit.
+  if nearest_d ~= nil and nearest_d <= 64 and engine.ability_ready(me, "Ability_Renewal") then
+    engine.use_ability(me, "Ability_Renewal", me)
+    return true
+  end
+  if nearest_d ~= nil and nearest_d <= 49
+    and engine.ability_ready(me, "Ability_ConsecratedWeapon")
+  then
+    engine.use_ability(me, "Ability_ConsecratedWeapon", me)
+    return true
+  end
+  if adjacent == 0 and nearest_d ~= nil and nearest_d <= 36 and ward == 0
+    and engine.ability_ready(me, "Ability_WardingLight")
+  then
     engine.use_ability(me, "Ability_WardingLight", me)
     return true
   end
 
-  -- 3. Smite the lowest-HP foe in range.
+  -- 3. Blinding Flash the clustered adjacent pack when the burst is ready.
+  if adjacent >= 1 and best ~= nil and engine.ability_ready(me, "Ability_BlindingFlash") then
+    engine.use_ability(me, "Ability_BlindingFlash", best)
+    return true
+  end
+
+  -- 4. Smite the lowest-HP foe in range.
   if in_range ~= nil and engine.ability_ready(me, "Ability_Smite") then
     engine.use_ability(me, "Ability_Smite", in_range)
     return true
   end
 
-  -- 4. Adjacent: the mace blow.
+  -- 5. Adjacent: the mace blow.
   if best ~= nil then
     engine.attack(me, best)
     return true
   end
 
-  -- 5. Nothing adjacent and nothing to smite: close to engagement.
+  -- 6. Nothing adjacent and nothing to smite: close to engagement.
   if nearest ~= nil and nearest_d ~= nil and nearest_d > 2 then
     step_toward(me, nearest)
   end

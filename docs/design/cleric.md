@@ -33,6 +33,7 @@ flowchart LR
 campaign identifiers. Luau selects policy and tuning; native event handlers
 apply heals, consume ward pools before HP, resolve holy damage, and persist
 active resources/statuses. `cleric_kit.rs` measures the doorway/open fixtures;
-the open-three result is 100% against the retained `[50, 85]` design band and is
-reported as a known balance gap. The human path is the native windowed UI;
+all three rows land in their approved bands after the encounter-behaviour fix
+(see [../balance-goblin-encounter.md](../balance-goblin-encounter.md)). The
+human path is the native windowed UI;
 `cleric_kit_trace` is the deterministic headless evidence.

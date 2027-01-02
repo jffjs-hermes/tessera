@@ -7,6 +7,33 @@
 -- advances on its own; only the raiders approach. With an adjacent enemy:
 -- Stand Fast below 60% HP, Raise Shield with two or more adjacent, Shield Bash
 -- the lowest-HP adjacent, Point Thrust, then the ordinary attack.
+-- Charge legality probe: a straight 8-direction ray up to 7 cells ending
+-- adjacent to the target, with every intermediate cell walkable and empty.
+-- The policy only queues Charge when this holds, so a blocked or off-axis ray
+-- never turns into a refused action loop.
+local function charge_clear(me, e)
+  local a = engine.position(me)
+  local b = engine.position(e)
+  if a == nil or b == nil then return false end
+  local dx = b.x - a.x
+  local dy = b.y - a.y
+  local cheb = math.max(math.abs(dx), math.abs(dy))
+  if cheb <= 0 or cheb > 7 then return false end
+  if not (dx == 0 or dy == 0 or math.abs(dx) == math.abs(dy)) then return false end
+  local sx = (dx > 0 and 1) or (dx < 0 and -1) or 0
+  local sy = (dy > 0 and 1) or (dy < 0 and -1) or 0
+  local x = a.x + sx
+  local y = a.y + sy
+  while x ~= b.x or y ~= b.y do
+    if not engine.is_walkable(x, y) or engine.is_occupied(x, y) then
+      return false
+    end
+    x = x + sx
+    y = y + sy
+  end
+  return true
+end
+
 engine.on("ActorTurnStart", engine.NORMAL, function(ev)
   local me = ev.actor
   if me ~= engine.player() then return true end
@@ -41,7 +68,9 @@ engine.on("ActorTurnStart", engine.NORMAL, function(ev)
 
   if best == nil then
     -- No adjacent foe: charge a nearby target when possible, then wait.
-    if nearest ~= nil and nearest_d <= 49 and engine.ability_ready(me, "Ability_Charge") then
+    if nearest ~= nil and nearest_d <= 49 and engine.ability_ready(me, "Ability_Charge")
+      and charge_clear(me, nearest)
+    then
       local pos = engine.position(me)
       if pos ~= nil and not engine.cell_tag(pos.x, pos.y, "chokepoint") then
         engine.use_ability(me, "Ability_Charge", nearest)

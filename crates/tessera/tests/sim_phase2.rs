@@ -55,14 +55,12 @@ fn seeded_phase2_runs_cover_both_bands_and_report_the_lock_metric() {
         "doorway win rate {} outside the approved [90, 100] band",
         doorway_summary.win_rate_pct
     );
-    // The open band is the design target [55, 85]. The ability-full Knight
-    // lands above it (the recorded band policy direction): the measured value
-    // is pinned here — the band re-approval decision lives with the review
-    // record — rather than silently widening the approved upper bound.
-    assert_eq!(
-        open_summary.win_rate_pct, 100,
-        "open win rate {} moved from the pinned 100 (re-measure before changing \
-         the pin; the approved design band is [55, 85])",
+    // The open band is the approved design target [55, 85]. The occupancy-aware
+    // raider path gives the open pack simultaneous pressure, so the measured
+    // row is asserted inside its band instead of pinned at 100.
+    assert!(
+        (55..=85).contains(&open_summary.win_rate_pct),
+        "open win rate {} outside the approved [55, 85] band",
         open_summary.win_rate_pct
     );
 

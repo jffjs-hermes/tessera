@@ -290,6 +290,20 @@ pub struct RunResult {
     pub ward_absorbed: i64,
     /// Holy-typed damage dealt in this run (smites and consecrated blows).
     pub holy_damage: i64,
+    /// Resolved enemy attacks, the subset aimed at the player, distinct
+    /// enemies that landed one on the player, and the turn of the first attack
+    /// on the player (`-1` when no enemy attacked the player).
+    pub enemy_attacks: i64,
+    pub enemy_attacks_on_player: i64,
+    pub enemy_attackers: i64,
+    pub first_enemy_attack_turn: i64,
+    /// Successful casts of each Cleric combat ability in this run.
+    pub mend_uses: i64,
+    pub renewal_uses: i64,
+    pub warding_light_uses: i64,
+    pub smite_uses: i64,
+    pub blinding_flash_uses: i64,
+    pub consecrated_weapon_uses: i64,
 }
 
 impl RunResult {
@@ -300,7 +314,7 @@ impl RunResult {
             "{{\"run\":{},\"win\":{},\"turns\":{},\"hp_left_pct\":{},\
              \"damage_dealt\":{},\"damage_taken\":{},\"kills\":{},\"stalemate\":{},\
              \"enemy_turns\":{},\"enemy_skips\":{},\"stagger_lock_pct\":{},\
-             \"heal_applied\":{},\"ward_absorbed\":{},\"holy_damage\":{}}}",
+             \"heal_applied\":{},\"ward_absorbed\":{},\"holy_damage\":{},\"enemy_attacks\":{},\"enemy_attacks_on_player\":{},\"enemy_attackers\":{},\"first_enemy_attack_turn\":{},\"mend_uses\":{},\"renewal_uses\":{},\"warding_light_uses\":{},\"smite_uses\":{},\"blinding_flash_uses\":{},\"consecrated_weapon_uses\":{}}}",
             self.run,
             self.win,
             self.turns,
@@ -314,7 +328,17 @@ impl RunResult {
             self.stagger_lock_pct,
             self.heal_applied,
             self.ward_absorbed,
-            self.holy_damage
+            self.holy_damage,
+            self.enemy_attacks,
+            self.enemy_attacks_on_player,
+            self.enemy_attackers,
+            self.first_enemy_attack_turn,
+            self.mend_uses,
+            self.renewal_uses,
+            self.warding_light_uses,
+            self.smite_uses,
+            self.blinding_flash_uses,
+            self.consecrated_weapon_uses
         )
     }
 }
@@ -484,6 +508,7 @@ pub fn run_one(
         .count() as i64;
     let ticks = sim.ticks() as i64;
     let (enemy_turns, enemy_skips) = sim.enemy_turns_public();
+    let enemy = sim.enemy_metrics_public();
     let kit = sim.kit_metrics_public();
     Ok(RunResult {
         run,
@@ -508,6 +533,19 @@ pub fn run_one(
         heal_applied: kit.heal_applied,
         ward_absorbed: kit.ward_absorbed,
         holy_damage: kit.holy_damage,
+        enemy_attacks: enemy.attacks as i64,
+        enemy_attacks_on_player: enemy.attacks_on_player as i64,
+        enemy_attackers: enemy.attackers as i64,
+        first_enemy_attack_turn: enemy
+            .first_attack_tick
+            .map(|t| (t / TURN_UNITS as u64) as i64)
+            .unwrap_or(-1),
+        mend_uses: kit.mend_uses,
+        renewal_uses: kit.renewal_uses,
+        warding_light_uses: kit.warding_light_uses,
+        smite_uses: kit.smite_uses,
+        blinding_flash_uses: kit.blinding_flash_uses,
+        consecrated_weapon_uses: kit.consecrated_weapon_uses,
     })
 }
 
@@ -712,6 +750,21 @@ pub struct SimSummary {
     pub heal_applied: i64,
     pub ward_absorbed: i64,
     pub holy_damage: i64,
+    /// Arrival-pressure metrics: resolved enemy attacks (total and aimed at
+    /// the player), distinct attackers on the player tallied across runs, and
+    /// the mean turn of the first attack on the player over the runs where one
+    /// occurred (`-1` when none did).
+    pub enemy_attacks: i64,
+    pub enemy_attacks_on_player: i64,
+    pub enemy_attackers: i64,
+    pub mean_first_enemy_attack_turn: i64,
+    /// Batch totals for the explicit Cleric ability-use counters.
+    pub mend_uses: i64,
+    pub renewal_uses: i64,
+    pub warding_light_uses: i64,
+    pub smite_uses: i64,
+    pub blinding_flash_uses: i64,
+    pub consecrated_weapon_uses: i64,
 }
 
 impl SimSummary {
@@ -742,6 +795,16 @@ impl SimSummary {
         };
         let total_enemy_turns: i64 = results.iter().map(|r| r.enemy_turns).sum();
         let total_skips: i64 = results.iter().map(|r| r.enemy_skips).sum();
+        let first_turns: Vec<i64> = results
+            .iter()
+            .map(|r| r.first_enemy_attack_turn)
+            .filter(|t| *t >= 0)
+            .collect();
+        let mean_first_enemy_attack_turn = if first_turns.is_empty() {
+            -1
+        } else {
+            first_turns.iter().sum::<i64>() / first_turns.len() as i64
+        };
         SimSummary {
             runs,
             wins,
@@ -761,6 +824,16 @@ impl SimSummary {
             heal_applied: results.iter().map(|r| r.heal_applied).sum(),
             ward_absorbed: results.iter().map(|r| r.ward_absorbed).sum(),
             holy_damage: results.iter().map(|r| r.holy_damage).sum(),
+            enemy_attacks: results.iter().map(|r| r.enemy_attacks).sum(),
+            enemy_attacks_on_player: results.iter().map(|r| r.enemy_attacks_on_player).sum(),
+            enemy_attackers: results.iter().map(|r| r.enemy_attackers).sum(),
+            mean_first_enemy_attack_turn,
+            mend_uses: results.iter().map(|r| r.mend_uses).sum(),
+            renewal_uses: results.iter().map(|r| r.renewal_uses).sum(),
+            warding_light_uses: results.iter().map(|r| r.warding_light_uses).sum(),
+            smite_uses: results.iter().map(|r| r.smite_uses).sum(),
+            blinding_flash_uses: results.iter().map(|r| r.blinding_flash_uses).sum(),
+            consecrated_weapon_uses: results.iter().map(|r| r.consecrated_weapon_uses).sum(),
         }
     }
 
@@ -769,7 +842,7 @@ impl SimSummary {
             "{{\"summary\":true,\"runs\":{},\"wins\":{},\"win_rate\":{},\
              \"mean_turns\":{},\"median_turns\":{},\"mean_hp_left_pct\":{},\
              \"stagger_lock_pct\":{},\"heal_applied\":{},\"ward_absorbed\":{},\
-             \"holy_damage\":{}}}",
+             \"holy_damage\":{},\"enemy_attacks\":{},\"enemy_attacks_on_player\":{},\"enemy_attackers\":{},\"mean_first_enemy_attack_turn\":{},\"mend_uses\":{},\"renewal_uses\":{},\"warding_light_uses\":{},\"smite_uses\":{},\"blinding_flash_uses\":{},\"consecrated_weapon_uses\":{}}}",
             self.runs,
             self.wins,
             self.win_rate_pct,
@@ -779,7 +852,17 @@ impl SimSummary {
             self.stagger_lock_pct,
             self.heal_applied,
             self.ward_absorbed,
-            self.holy_damage
+            self.holy_damage,
+            self.enemy_attacks,
+            self.enemy_attacks_on_player,
+            self.enemy_attackers,
+            self.mean_first_enemy_attack_turn,
+            self.mend_uses,
+            self.renewal_uses,
+            self.warding_light_uses,
+            self.smite_uses,
+            self.blinding_flash_uses,
+            self.consecrated_weapon_uses
         )
     }
 }

@@ -1,9 +1,15 @@
 # Campaign creatures: the goblin raider, the batch runs' enemy.
 #
-# Calibrated from the class prototype's enemy table: hp 34 (L2, T9), accuracy 8
-# (L2, A13), and the short blade's 2-5 slash. It carries its own brain part and
-# policy so a raider never runs the demo goblin's respawn response, which would
-# make a "clear the room" scenario unwinnable by construction.
+# Calibrated from the class prototype's enemy table: hp 34 (L2, T9, the shared
+# hp formula), agility 13 (accuracy 8), and the short blade's 2-5 slash. Those
+# were the pre-tuning values; the encounter-behaviour fix (occupancy-aware
+# pathing) restored simultaneous open-pack pressure, and the raider's fitted
+# stats were then raised only as far as needed to land the approved bands:
+# agility 13 -> 15 (accuracy 8 -> 12) and the carried slash 2-5 -> 3-6.
+# Health stays 34 (T9/L2 formula); no other stat moved. It carries its own
+# brain part and policy so a raider never runs the demo goblin's respawn
+# response, which would make a "clear the room" scenario unwinnable by
+# construction.
 
 [GoblinRaider]
 inherits = "Humanoid"
@@ -17,10 +23,10 @@ parts.RaiderBrain = { detect = 40 }
 # the behavioural change is occlusion alone, not a stealthier raider.
 parts.Sight = { radius = 40 }
 parts.Health = { hp = 34 }
-parts.Attributes = { might = 9, agility = 13, toughness = 9, will = 6, intellect = 7 }
+parts.Attributes = { might = 9, agility = 15, toughness = 9, will = 6, intellect = 7 }
 parts.Level = { level = 2 }
 parts.Equipment = { main_hand = "Item_ShortBlade" }
-parts.Weapon = { lo = 2, hi = 5, dtype = "slash", stat = "agility", reach = 1 }
+parts.Weapon = { lo = 3, hi = 6, dtype = "slash", stat = "agility", reach = 1 }
 # The raider's Dirty Trick: the Blinded source the combat slice deferred.
 # The policy decides when to use it; the pool is the ordinary ability pool
 # (a cooldown-only ability, so the spawn grant seam stamps it ready).

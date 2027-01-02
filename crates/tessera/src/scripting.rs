@@ -1046,11 +1046,21 @@ impl WorldRead for SimWorldAccess {
         use tessera_core::events::Point;
         use tessera_core::path;
         let zone = self.shared.read_zone();
-        // A* is over walkable terrain (occupancy is a spawn-target concern,
-        // not a pathing one — the goblin's step is cancelled if the target
-        // cell is occupied at step time).
-        path::path(&zone, Point::new(fx, fy), Point::new(tx, ty), 4096)
-            .map(|pts| pts.into_iter().map(|p| (p.x, p.y)).collect())
+        let b = self.broker.read().unwrap_or_else(|p| p.into_inner());
+        // Occupancy-aware A*: other actors are impassable (except the goal,
+        // which stays reachable so the final step can bump an adjacent foe).
+        // A blocker on the path therefore means wait or route around — never a
+        // bump-attack on a packmate, and never a single-file queue in an open
+        // room. The single-cell doorway still serializes the pack.
+        let occupied = |cx: i32, cy: i32| self.shared.occupied(&b, cx, cy);
+        path::path_avoiding(
+            &zone,
+            Point::new(fx, fy),
+            Point::new(tx, ty),
+            4096,
+            &occupied,
+        )
+        .map(|pts| pts.into_iter().map(|p| (p.x, p.y)).collect())
     }
 
     fn nearest_walkable(&self, x: i32, y: i32) -> Option<(i32, i32)> {

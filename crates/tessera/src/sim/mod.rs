@@ -118,6 +118,28 @@ pub struct KitMetrics {
     pub ward_absorbed: i64,
     /// Holy-typed damage dealt to any target.
     pub holy_damage: i64,
+    /// Successful casts per Cleric combat ability (the LATE observers only see
+    /// events the native resolver did not cancel, so these count resolved uses).
+    pub mend_uses: i64,
+    pub renewal_uses: i64,
+    pub warding_light_uses: i64,
+    pub smite_uses: i64,
+    pub blinding_flash_uses: i64,
+    pub consecrated_weapon_uses: i64,
+}
+
+/// Batch metrics for non-player scheduled activity: turns resolved, stagger
+/// skips, resolved attacks (total, and the subset aimed at the player),
+/// distinct attackers that hit the player, and the clock tick of the first
+/// attack on the player (`None` when no enemy ever attacked the player).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EnemyMetrics {
+    pub turns: u64,
+    pub skips: u64,
+    pub attacks: u64,
+    pub attacks_on_player: u64,
+    pub attackers: u64,
+    pub first_attack_tick: Option<u64>,
 }
 
 /// The demo simulation harness: entity broker + map + rng + typed event bus +
@@ -171,6 +193,12 @@ pub struct Sim {
     /// of those the stagger skip seam consumed (the no-stun-lock numerator).
     enemy_turns: u64,
     enemy_skips: u64,
+    /// Batch metrics: resolved enemy attacks, distinct attacking actors, and
+    /// the clock tick of the first attack (arrival-pressure evidence).
+    enemy_attacks: u64,
+    enemy_attacks_on_player: u64,
+    enemy_attackers: std::collections::BTreeSet<Entity>,
+    first_enemy_attack_tick: Option<u64>,
     /// The ability-kit metric sink the observers in `handlers` tally into.
     kit_metrics: Arc<Mutex<KitMetrics>>,
     /// The registered `RecomputeDerived` handler id (unregistered/replaced on
@@ -285,6 +313,10 @@ impl Sim {
             player_turns: 0,
             enemy_turns: 0,
             enemy_skips: 0,
+            enemy_attacks: 0,
+            enemy_attacks_on_player: 0,
+            enemy_attackers: std::collections::BTreeSet::new(),
+            first_enemy_attack_tick: None,
             kit_metrics,
             recompute_handler,
             ability_recompute_handler,
@@ -422,6 +454,18 @@ impl Sim {
     /// stagger skip seam consumed (the no-stun-lock ratio numerator).
     pub fn enemy_turns_public(&self) -> (u64, u64) {
         (self.enemy_turns, self.enemy_skips)
+    }
+
+    /// Batch metrics: non-player activity used as arrival-pressure evidence.
+    pub fn enemy_metrics_public(&self) -> EnemyMetrics {
+        EnemyMetrics {
+            turns: self.enemy_turns,
+            skips: self.enemy_skips,
+            attacks: self.enemy_attacks,
+            attacks_on_player: self.enemy_attacks_on_player,
+            attackers: self.enemy_attackers.len() as u64,
+            first_attack_tick: self.first_enemy_attack_tick,
+        }
     }
 
     /// Batch metrics: the ability-kit channels (healing applied, damage a ward
@@ -777,6 +821,10 @@ impl Sim {
             player_turns: data.player_turns,
             enemy_turns: 0,
             enemy_skips: 0,
+            enemy_attacks: 0,
+            enemy_attacks_on_player: 0,
+            enemy_attackers: std::collections::BTreeSet::new(),
+            first_enemy_attack_tick: None,
             kit_metrics,
             recompute_handler,
             ability_recompute_handler,
@@ -1078,6 +1126,21 @@ impl Sim {
         self.enemy_turns += 1;
         if report.skipped {
             self.enemy_skips += 1;
+        }
+        if let TurnAction::Attack(defender) = report.action {
+            self.enemy_attacks += 1;
+            if defender == self.player {
+                self.enemy_attacks_on_player += 1;
+                self.enemy_attackers.insert(actor);
+                if self.first_enemy_attack_tick.is_none() {
+                    let tick = self
+                        .scheduler
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .ticks();
+                    self.first_enemy_attack_tick = Some(tick);
+                }
+            }
         }
         self.log.push(self.format_log_line(&report, from));
         // Nested native event lines for this actor's turn (same mapping as the
