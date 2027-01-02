@@ -11,5 +11,6 @@ These diagrams are the executable architecture map for the current engine. Node 
 - [FOV and visibility](fov.md) — native LOS/visible sets, script detection policy, and rendered/headless consumption
 - [Native game UI](ui.md) — the view/control layer over the simulation, and its screens
 - [World and UI render profiles](ui-profiles.md) — two grids in one frame: transforms, resize/DPI refit, and inverse hit-test mapping
+- [Cleric class flow](cleric.md) — campaign class data, native effects, script policy, UI, fixtures, and trace evidence
 
 Each page has a short legend below its Mermaid diagram. The diagrams describe the implementation on `main`, not a proposed replacement architecture.
