@@ -1,7 +1,7 @@
 use super::*;
 use crate::blueprints::BlueprintLibrary;
-use crate::ecs::{EntityBroker, PartTypeId, StorageClass};
-use crate::events::{EARLY, EventOutcome, LATE, Position, TakeDamage};
+use crate::ecs::{EntityBroker, Part, PartTypeId, StorageClass};
+use crate::events::{EARLY, EventOutcome, LATE, Point, Position, TakeDamage};
 use crate::kinds::{ResistStat, Stacking, Status};
 use crate::rng::SimRng;
 use crate::stats::{Attributes, PART_ATTRIBUTES};
@@ -53,6 +53,36 @@ parts.Modifiers = { stun = 1 }
 parts.Status    = { name = "Blinded", duration = 300, stacking = "refresh",
                     resist_stat = "will", tags = ["harmful"] }
 parts.Modifiers = { accuracy = -30 }
+
+[Ability_Mend]
+parts.Ability      = { name = "Mend", kind = "active", target = "user" }
+parts.Charges      = { max = 0, recharge = 0, cooldown = 500 }
+parts.TargetPolicy = { relation = "self" }
+
+[Ability_Smite]
+parts.Ability      = { name = "Smite", kind = "active", target = { line = { range = 5 } } }
+parts.Charges      = { max = 2, recharge = 700 }
+parts.Damage       = { lo = 8, hi = 10, dtype = "holy", stat = "will", ignores_ac = true }
+parts.TargetPolicy = { relation = "hostile" }
+
+[Ability_SmiteCrit]
+parts.Ability = { name = "Smite Crit", kind = "active", target = { line = { range = 5 } } }
+parts.Charges = { max = 0, recharge = 0, cooldown = 0 }
+parts.Damage  = { lo = 8, hi = 8, dtype = "holy", stat = "will", forced_crit = true,
+                  ignores_ac = true }
+
+[Ability_Flash]
+parts.Ability      = { name = "Flash", kind = "active", target = { area = { radius = 1 } } }
+parts.Charges      = { max = 0, recharge = 0, cooldown = 2000 }
+parts.Effect       = { applies = ["Status_Blinded"], push = 0, potency = 0, script = "" }
+parts.TargetPolicy = { relation = "hostile" }
+
+[Skill_Radiance]
+parts.Skill    = { name = "Radiance", family = "divine" }
+parts.Training = { categories = ["mace"], rank = 2 }
+
+[Skill_Devotion]
+parts.Skill = { name = "Devotion", family = "divine" }
 "##,
     )
 }
@@ -797,7 +827,9 @@ fn effect_parts_register_sorted_dynamic() {
             "Scaling",
             "Skills",
             "StatusEffects",
+            "TargetPolicy",
             "Team",
+            "Training",
             "WindUp"
         ]
     );
@@ -1502,5 +1534,354 @@ fn a_recast_resnapshots_the_tick_interval() {
         store.heal_ticks(0, 400),
         vec![("Status_Regenerating".to_string(), 4, 2)],
         "the new interval governs the recast window"
+    );
+}
+
+// ------------------------------------------------------------------
+// authored relation policy: self-only refusals
+// ------------------------------------------------------------------
+
+/// Give the entity a zero-modifier attribute line, so a declared stat adds
+/// nothing and the damage arithmetic stays the authored range.
+fn with_neutral_attributes(ctx: &SimContext, entity: Entity) {
+    let mut b = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+    b.insert_part(
+        entity,
+        PART_ATTRIBUTES,
+        Box::new(Attributes {
+            might: 10,
+            agility: 10,
+            toughness: 10,
+            will: 10,
+            intellect: 10,
+        }) as Box<dyn Part>,
+    )
+    .unwrap();
+}
+
+fn with_combat(ctx: &SimContext, entity: Entity, combat: crate::combat::Combat) {
+    let mut b = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+    b.insert_part(
+        entity,
+        crate::combat::PART_COMBAT,
+        Box::new(combat) as Box<dyn Part>,
+    )
+    .unwrap();
+}
+
+/// A live body: the native targeting queries only enumerate entities carrying a
+/// positive `Health`, so a test target needs one.
+fn with_health(ctx: &SimContext, entity: Entity, hp: i32) {
+    let mut b = ctx.broker.write().unwrap_or_else(|p| p.into_inner());
+    b.insert_part(
+        entity,
+        crate::events::PART_HEALTH,
+        Box::new(crate::events::Health { hp }) as Box<dyn Part>,
+    )
+    .unwrap();
+}
+
+#[test]
+fn self_policy_refuses_a_non_actor_target() {
+    let mut ctx = effects_context();
+    let user = spawn_at(&mut ctx, 5, 5);
+    grant(&mut ctx, user, "Ability_Mend");
+    let other = spawn_at(&mut ctx, 6, 5);
+
+    // The authored policy admits the actor only: an off-target use cancels
+    // before the pool is spent.
+    let refused = ctx
+        .dispatch(UseAbility {
+            user,
+            ability: "Ability_Mend".into(),
+            target: other,
+            at: None,
+        })
+        .unwrap();
+    assert!(matches!(refused, EventOutcome::Cancelled { .. }));
+    assert_eq!(
+        pool_of(&ctx, user, "Ability_Mend").cd_until,
+        0,
+        "a refused use costs no cooldown"
+    );
+
+    // The actor itself is inside the policy, so the use resolves and commits.
+    let allowed = ctx
+        .dispatch(UseAbility {
+            user,
+            ability: "Ability_Mend".into(),
+            target: user,
+            at: None,
+        })
+        .unwrap();
+    assert!(!matches!(allowed, EventOutcome::Cancelled { .. }));
+    assert_eq!(pool_of(&ctx, user, "Ability_Mend").cd_until, 500);
+}
+
+#[test]
+fn an_absent_target_policy_keeps_the_unchanged_default() {
+    let mut ctx = effects_context();
+    let user = spawn_at(&mut ctx, 5, 5);
+    grant(&mut ctx, user, "Ability_ShieldBash");
+    // Shield Bash declares no policy: the entity-select mode still resolves
+    // the caller's target exactly as before (no new refusal).
+    let out = ctx
+        .dispatch(UseAbility {
+            user,
+            ability: "Ability_ShieldBash".into(),
+            target: user,
+            at: None,
+        })
+        .unwrap();
+    assert!(!matches!(out, EventOutcome::Cancelled { .. }));
+}
+
+#[test]
+fn hostile_area_policy_skips_the_actor_and_blinds_the_footprint() {
+    let mut ctx = effects_context();
+    let user = spawn_at(&mut ctx, 5, 5);
+    grant(&mut ctx, user, "Ability_Flash");
+    let near = spawn_at(&mut ctx, 6, 5);
+    let far = spawn_at(&mut ctx, 9, 5);
+    with_health(&ctx, near, 10);
+    with_health(&ctx, far, 10);
+
+    let out = ctx
+        .dispatch(UseAbility {
+            user,
+            ability: "Ability_Flash".into(),
+            target: near,
+            at: Some(Point::new(6, 5)),
+        })
+        .unwrap();
+    assert!(!matches!(out, EventOutcome::Cancelled { .. }));
+
+    let store = |e: Entity| {
+        ctx.broker
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .typed_part::<StatusEffects>(e, &PartTypeId::new(PART_STATUS_EFFECTS))
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert!(
+        store(near).has("Status_Blinded"),
+        "the adjacent target is blinded"
+    );
+    assert!(
+        !store(far).has("Status_Blinded"),
+        "radius 1 does not reach 4 cells"
+    );
+    assert!(
+        !store(user).has("Status_Blinded"),
+        "a hostile policy never resolves the actor for an area burst"
+    );
+}
+
+// ------------------------------------------------------------------
+// the armor-defeating declared hit
+// ------------------------------------------------------------------
+
+fn observed_damage(ctx: &mut SimContext) -> Rc<RefCell<Vec<i32>>> {
+    let amounts = Rc::new(RefCell::new(Vec::new()));
+    let sink = amounts.clone();
+    ctx.register_observer::<TakeDamage>(LATE, move |_ctx, ev| {
+        sink.borrow_mut().push(ev.amount);
+    });
+    amounts
+}
+
+#[test]
+fn ignores_ac_lands_through_block_and_keeps_resistance() {
+    use crate::combat::{Combat, DamageType};
+
+    let mut ctx = effects_context();
+    let user = spawn_at(&mut ctx, 5, 5);
+    with_neutral_attributes(&ctx, user);
+    grant(&mut ctx, user, "Ability_Smite");
+    let target = spawn_at(&mut ctx, 8, 5);
+    with_health(&ctx, target, 10);
+    // A raised shield and holy resistance: an ordinary attack would be
+    // blocked or shrugged off, the armor-defeating strike is not.
+    with_combat(
+        &ctx,
+        target,
+        Combat {
+            block: 90,
+            resist: BTreeMap::from([(DamageType::Holy, 50)]),
+            threshold: BTreeMap::new(),
+        },
+    );
+    let amounts = observed_damage(&mut ctx);
+
+    let out = ctx
+        .dispatch(UseAbility {
+            user,
+            ability: "Ability_Smite".into(),
+            target,
+            at: Some(Point::new(8, 5)),
+        })
+        .unwrap();
+    assert!(!matches!(out, EventOutcome::Cancelled { .. }));
+
+    let dealt = amounts.borrow().clone();
+    assert_eq!(dealt.len(), 1, "one declared hit, one TakeDamage");
+    assert!(
+        (4..=5).contains(&dealt[0]),
+        "8..=10 holy at 50% resistance is 4..=5, dealt {} (no block, no miss)",
+        dealt[0]
+    );
+}
+
+#[test]
+fn ignores_ac_keeps_a_declared_critical() {
+    use crate::combat::{Combat, DamageType};
+
+    let mut ctx = effects_context();
+    let user = spawn_at(&mut ctx, 5, 5);
+    with_neutral_attributes(&ctx, user);
+    grant(&mut ctx, user, "Ability_SmiteCrit");
+    let target = spawn_at(&mut ctx, 8, 5);
+    with_health(&ctx, target, 10);
+    with_combat(
+        &ctx,
+        target,
+        Combat {
+            block: 90,
+            resist: BTreeMap::from([(DamageType::Holy, 50)]),
+            threshold: BTreeMap::new(),
+        },
+    );
+    let amounts = observed_damage(&mut ctx);
+
+    let _ = ctx
+        .dispatch(UseAbility {
+            user,
+            ability: "Ability_SmiteCrit".into(),
+            target,
+            at: Some(Point::new(8, 5)),
+        })
+        .unwrap();
+    let dealt = amounts.borrow().clone();
+    // 8 -> crit 150% = 12 -> 50% resistance = 6.
+    assert_eq!(
+        dealt,
+        vec![6],
+        "the declared critical survives the strike chain"
+    );
+}
+
+#[test]
+fn a_plain_declared_hit_keeps_its_range_against_resistance() {
+    use crate::combat::{Combat, DamageType};
+
+    let mut ctx = effects_context();
+    let user = spawn_at(&mut ctx, 5, 5);
+    grant(&mut ctx, user, "Ability_ShieldBash");
+    let target = spawn_at(&mut ctx, 6, 5);
+    with_combat(
+        &ctx,
+        target,
+        Combat {
+            block: 0,
+            resist: BTreeMap::from([(DamageType::Blunt, 50)]),
+            threshold: BTreeMap::new(),
+        },
+    );
+    let amounts = observed_damage(&mut ctx);
+    let _ = ctx
+        .dispatch(UseAbility {
+            user,
+            ability: "Ability_ShieldBash".into(),
+            target,
+            at: None,
+        })
+        .unwrap();
+    let dealt = amounts.borrow().clone();
+    assert_eq!(dealt.len(), 1);
+    assert!(
+        (3..=6).contains(&dealt[0]),
+        "an ability without the flag keeps the plain declarative roll, got {}",
+        dealt[0]
+    );
+}
+
+// ------------------------------------------------------------------
+// the weapon-training rule
+// ------------------------------------------------------------------
+
+#[test]
+fn training_is_read_from_the_skill_rank_table() {
+    use crate::combat::Weapon;
+
+    let mut ctx = effects_context();
+    let wielder = spawn_at(&mut ctx, 5, 5);
+    let lib = fixture_library();
+    let library = lib.read().unwrap_or_else(|p| p.into_inner());
+
+    // The mace profile claims the family the skill trains.
+    let mace = Weapon {
+        lo: 4,
+        hi: 8,
+        dtype: crate::combat::DamageType::Blunt,
+        stat: Some(crate::stats::AttributeName::Might),
+        reach: 1,
+        category: "mace".to_string(),
+    };
+
+    // Untrained: the tuning penalty is owed.
+    assert_eq!(
+        crate::combat::untrained_penalty(&ctx, wielder, &mace, Some(&library)),
+        15,
+        "a family the wielder has no rank in costs the authored penalty"
+    );
+
+    // Rank 1 is below the declared training rank (2), so still untrained.
+    let skills = crate::abilities::Skills {
+        ranks: BTreeMap::from([("Skill_Radiance".to_string(), 1)]),
+    };
+    ctx.broker
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert_part(
+            wielder,
+            crate::abilities::PART_SKILLS,
+            Box::new(skills) as Box<dyn Part>,
+        )
+        .unwrap();
+    assert_eq!(
+        crate::combat::untrained_penalty(&ctx, wielder, &mace, Some(&library)),
+        15
+    );
+
+    // Rank 2 meets the declared training rank: trained, no penalty.
+    let skills = crate::abilities::Skills {
+        ranks: BTreeMap::from([("Skill_Radiance".to_string(), 2)]),
+    };
+    ctx.broker
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert_part(
+            wielder,
+            crate::abilities::PART_SKILLS,
+            Box::new(skills) as Box<dyn Part>,
+        )
+        .unwrap();
+    assert_eq!(
+        crate::combat::untrained_penalty(&ctx, wielder, &mace, Some(&library)),
+        0
+    );
+    assert!(crate::combat::trained_in(&ctx, wielder, "mace", &library));
+
+    // A weapon that claims no family is never penalized, and the bare-handed
+    // profile claims none.
+    ctx.broker
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove_part(wielder, &PartTypeId::new(crate::abilities::PART_SKILLS))
+        .unwrap();
+    assert_eq!(
+        crate::combat::untrained_penalty(&ctx, wielder, &Weapon::UNARMED, Some(&library)),
+        0
     );
 }

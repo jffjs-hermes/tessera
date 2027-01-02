@@ -29,7 +29,7 @@ parts.Tome = { teaches = "", rank = 0, points = 2 }
 # The mace: blunt, Might-keyed, one-handed at reach one.
 [Item_Mace]
 parts.Item = { name = "Mace", slot = "main_hand", weight = 3, tier = "common", price = 30 }
-parts.ItemWeapon = { lo = 4, hi = 8, stat = "might", hands = 1, reach = 1, cost = 100, accuracy_bonus = 0 }
+parts.ItemWeapon = { lo = 4, hi = 8, stat = "might", hands = 1, reach = 1, cost = 100, accuracy_bonus = 0, category = "mace" }
 
 [Item_Brigandine]
 parts.Item = { name = "Brigandine jacket", slot = "body", weight = 10, tier = "common", price = 60 }

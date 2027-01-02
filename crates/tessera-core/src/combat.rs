@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::blueprints::BlueprintLibrary;
 use crate::ecs::PartTypeId;
 use crate::events::Health;
 use crate::events::{
@@ -48,6 +49,10 @@ use crate::stats::{AttributeName, Attributes, Bonuses, PART_ATTRIBUTES, PART_BON
 pub const PART_COMBAT: &str = "Combat";
 /// `parts.Weapon`: the wielded weapon's resolved profile.
 pub const PART_WEAPON: &str = "Weapon";
+/// `parts.Training`: a skill's weapon-family training declaration. Read by the
+/// attack pipeline to decide whether a wielded family costs the untrained
+/// accuracy penalty.
+pub const PART_TRAINING: &str = "Training";
 /// The named RNG stream every combat draw comes from.
 pub const COMBAT_STREAM: &str = "combat";
 /// The tuning table the combat policy values are read from at install time.
@@ -236,6 +241,9 @@ pub struct Weapon {
     pub stat: Option<AttributeName>,
     /// Reach in Chebyshev cells; `1` is an adjacent target.
     pub reach: i32,
+    /// The weapon family this profile belongs to (`"mace"`, …). Empty means the
+    /// weapon claims no family, so no training rule ever touches it.
+    pub category: String,
 }
 
 impl Weapon {
@@ -249,6 +257,7 @@ impl Weapon {
         dtype: DamageType::Generic,
         stat: None,
         reach: 1,
+        category: String::new(),
     };
 }
 
@@ -263,6 +272,8 @@ struct WeaponWire {
     stat: Option<AttributeName>,
     #[serde(default = "default_reach")]
     reach: i32,
+    #[serde(default)]
+    category: String,
 }
 
 fn default_reach() -> i32 {
@@ -290,12 +301,24 @@ impl<'de> Deserialize<'de> for Weapon {
                 w.reach
             )));
         }
+        if !w.category.is_empty()
+            && !w
+                .category
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            return Err(serde::de::Error::custom(format!(
+                "weapon category '{}' must be a lowercase identifier",
+                w.category
+            )));
+        }
         Ok(Weapon {
             lo: w.lo,
             hi: w.hi,
             dtype: w.dtype,
             stat: w.stat,
             reach: w.reach,
+            category: w.category,
         })
     }
 }
@@ -313,6 +336,9 @@ pub struct CombatTuning {
     pub res_floor: i64,
     pub res_ceiling: i64,
     pub min_damage: i64,
+    /// Accuracy points an untrained weapon family costs (the training rule's
+    /// authored penalty).
+    pub untrained_penalty: i64,
 }
 
 impl Default for CombatTuning {
@@ -327,6 +353,7 @@ impl Default for CombatTuning {
             res_floor: -100,
             res_ceiling: 90,
             min_damage: 1,
+            untrained_penalty: 15,
         }
     }
 }
@@ -354,6 +381,7 @@ impl CombatTuning {
             res_floor: required("res_floor")?,
             res_ceiling: required("res_ceiling")?,
             min_damage: required("min_damage")?,
+            untrained_penalty: required("untrained_penalty")?,
         };
         if tuning.hit_min > tuning.hit_max {
             return Err(format!(
@@ -574,6 +602,117 @@ pub fn wielded_weapon(ctx: &SimContext, attacker: hecs::Entity) -> Weapon {
     part::<Weapon>(ctx, attacker, PART_WEAPON).unwrap_or(Weapon::UNARMED)
 }
 
+/// `parts.Training`: the weapon families a skill trains, from `rank` upward.
+/// One declaration per skill blueprint; the category names are content data,
+/// and the native rule only compares them with the wielded profile.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Training {
+    #[serde(default)]
+    pub categories: Vec<String>,
+    /// The skill rank at which the training applies (`0` = from the grant).
+    #[serde(default)]
+    pub rank: i64,
+}
+
+/// The combat policy table from the loaded content, or the default table when
+/// the content carries none. The single reader of `Tuning_Combat` for native
+/// resolution paths, so the numbers stay content-authored.
+pub fn tuning_from_library(library: &BlueprintLibrary) -> CombatTuning {
+    let Some(bp) = library.get(TUNING_TABLE) else {
+        return CombatTuning::default();
+    };
+    let Some(cfg) = bp.part("Tuning") else {
+        return CombatTuning::default();
+    };
+    let Ok(tuning) = cfg.clone().try_into::<crate::kinds::Tuning>() else {
+        return CombatTuning::default();
+    };
+    CombatTuning::from_values(&tuning.values).unwrap_or_default()
+}
+
+/// The attacker's value of the attribute named `stat`, `0` when the attacker
+/// carries no attributes (a declared hit with an unknown stat adds nothing).
+pub fn attribute_value(ctx: &SimContext, entity: hecs::Entity, stat: &str) -> i64 {
+    let Some(name) = AttributeName::from_str(stat) else {
+        return 0;
+    };
+    let Some(attrs) = part::<Attributes>(ctx, entity, PART_ATTRIBUTES) else {
+        return 0;
+    };
+    match name {
+        AttributeName::Might => attrs.might,
+        AttributeName::Agility => attrs.agility,
+        AttributeName::Toughness => attrs.toughness,
+        AttributeName::Will => attrs.will,
+        AttributeName::Intellect => attrs.intellect,
+    }
+}
+
+/// The defender's cached combat inputs (block chance, per-type resistance and
+/// threshold). A defender with no cache defends with zeros.
+pub fn defender_combat(ctx: &SimContext, defender: hecs::Entity) -> Combat {
+    part::<Combat>(ctx, defender, PART_COMBAT).unwrap_or_default()
+}
+
+/// Whether `entity` is trained in the weapon family `category`: some skill it
+/// holds at or above that skill's declared training rank lists the family.
+/// A blank category, or content with no training declaration at all, is never
+/// trained — so a weapon that claims no family is never penalized.
+pub fn trained_in(
+    ctx: &SimContext,
+    entity: hecs::Entity,
+    category: &str,
+    library: &BlueprintLibrary,
+) -> bool {
+    if category.is_empty() {
+        return false;
+    }
+    let Some(skills) = crate::abilities::skills_of(
+        &ctx.broker.read().unwrap_or_else(|p| p.into_inner()),
+        entity,
+    ) else {
+        return false;
+    };
+    for (skill_id, rank) in &skills.ranks {
+        let Some(bp) = library.get(skill_id) else {
+            continue;
+        };
+        let Some(training) = bp
+            .part(PART_TRAINING)
+            .cloned()
+            .and_then(|cfg| cfg.try_into::<Training>().ok())
+        else {
+            continue;
+        };
+        if *rank >= training.rank && training.categories.iter().any(|c| c == category) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The accuracy points a wielded family costs its wielder: the tuning penalty
+/// when the weapon claims a family the wielder is not trained in, otherwise
+/// zero.
+pub fn untrained_penalty(
+    ctx: &SimContext,
+    attacker: hecs::Entity,
+    weapon: &Weapon,
+    library: Option<&BlueprintLibrary>,
+) -> i64 {
+    let Some(library) = library else {
+        return 0;
+    };
+    if weapon.category.is_empty() {
+        return 0;
+    }
+    if trained_in(ctx, attacker, &weapon.category, library) {
+        return 0;
+    }
+    tuning_from_library(library).untrained_penalty
+}
+
 /// Install the attack pipeline on `ctx`.
 ///
 /// Two handlers, in the bus's fixed `(priority, seq)` order:
@@ -634,6 +773,15 @@ pub fn install_combat_with_library(
             (Some(AttributeName::Intellect), Some(a)) => a.intellect,
             _ => 0,
         };
+        // The training rule: a wielded family the attacker is not trained in
+        // costs the authored accuracy penalty.
+        let untrained = match &library {
+            Some(lib) => {
+                let lib = lib.read().unwrap_or_else(|p| p.into_inner());
+                untrained_penalty(ctx, ev.attacker, &weapon, Some(&lib))
+            }
+            None => 0,
+        };
         let attacker = AttackInputs {
             accuracy: part::<crate::effects::Derived>(
                 ctx,
@@ -641,7 +789,8 @@ pub fn install_combat_with_library(
                 crate::effects::PART_DERIVED,
             )
             .and_then(|d| d.values.get("accuracy").copied())
-            .unwrap_or(0),
+            .unwrap_or(0)
+                - untrained,
             stat_value,
             flat_damage: part::<Bonuses>(ctx, ev.attacker, PART_BONUSES)
                 .map(|b| b.damage_flat)
@@ -945,6 +1094,7 @@ mod tests {
                 dtype: DamageType::Slash,
                 stat: Some(AttributeName::Agility),
                 reach: 1,
+                category: String::new(),
             },
         };
         let mut defender = DefenseInputs {
@@ -1012,6 +1162,7 @@ mod tests {
                 dtype: DamageType::Slash,
                 stat: Some(AttributeName::Might),
                 reach: 1,
+                category: String::new(),
             },
         };
         let defender = DefenseInputs {
@@ -1047,6 +1198,7 @@ mod tests {
             ("res_floor", -100),
             ("res_ceiling", 90),
             ("min_damage", 1),
+            ("untrained_penalty", 15),
         ] {
             values.insert(key.to_string(), TuningValue::Int(value));
         }

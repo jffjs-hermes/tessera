@@ -54,11 +54,13 @@ parts.Skill = { name = "Restoration", family = "divine", rank_cost = [{ rank = 1
 inherits = "Skill"
 parts.Skill = { name = "Aegis", family = "divine", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 5 }, { rank = 5, cost = 8 }], grants = [{ rank = 1, abilities = ["Ability_WardingLight"] }] }
 
-# Radiance: the holy-offense line. Rank I opens Smite, rank III the Consecrated
-# Weapon damage window.
+# Radiance: the holy-offense line. Rank I opens Smite and trains the mace for
+# melee blows (the untrained accuracy penalty no longer applies to it), rank II
+# the blinding burst, rank III the Consecrated Weapon damage window.
 [Skill_Radiance]
 inherits = "Skill"
-parts.Skill = { name = "Radiance", family = "divine", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 5 }, { rank = 5, cost = 8 }], grants = [{ rank = 1, abilities = ["Ability_Smite"] }, { rank = 3, abilities = ["Ability_ConsecratedWeapon"] }] }
+parts.Skill = { name = "Radiance", family = "divine", rank_cost = [{ rank = 1, cost = 1 }, { rank = 2, cost = 2 }, { rank = 3, cost = 3 }, { rank = 4, cost = 5 }, { rank = 5, cost = 8 }], grants = [{ rank = 1, abilities = ["Ability_Smite"] }, { rank = 2, abilities = ["Ability_BlindingFlash"] }, { rank = 3, abilities = ["Ability_ConsecratedWeapon"] }] }
+parts.Training = { categories = ["mace"], rank = 1 }
 
 # Devotion: the blessing line. Rank I opens Blessing.
 [Skill_Devotion]

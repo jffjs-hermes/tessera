@@ -70,4 +70,4 @@ parts.Equipment = { main_hand = "Item_Mace", body = "Item_Brigandine", arms = "I
 parts.Inventory = { items = ["Item_HolySymbol", "Item_Bandages", "Item_HealingPotion", "Item_CoinPurse"] }
 # The resolved wielded profile the attack resolver reads, stamped beside the
 # equipment slot ids the same way the martial reference row is.
-parts.Weapon = { lo = 4, hi = 8, dtype = "blunt", stat = "might", reach = 1 }
+parts.Weapon = { lo = 4, hi = 8, dtype = "blunt", stat = "might", reach = 1, category = "mace" }

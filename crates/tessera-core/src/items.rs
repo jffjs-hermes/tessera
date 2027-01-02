@@ -226,6 +226,10 @@ pub struct Weapon {
     pub cost: i64,
     #[serde(default)]
     pub accuracy_bonus: i64,
+    /// The weapon family this item belongs to (`"mace"`, …). Empty claims no
+    /// family, so the training rule never touches the weapon.
+    #[serde(default)]
+    pub category: String,
 }
 
 #[derive(Deserialize)]
@@ -239,6 +243,8 @@ struct WeaponWire {
     cost: i64,
     #[serde(default)]
     accuracy_bonus: i64,
+    #[serde(default)]
+    category: String,
 }
 
 impl TryFrom<WeaponWire> for Weapon {
@@ -263,6 +269,17 @@ impl TryFrom<WeaponWire> for Weapon {
         if w.cost < 0 {
             return Err(format!("weapon cost must be >= 0, found {}", w.cost));
         }
+        if !w.category.is_empty()
+            && !w
+                .category
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            return Err(format!(
+                "weapon category '{}' must be a lowercase identifier",
+                w.category
+            ));
+        }
         Ok(Weapon {
             lo: w.lo,
             hi: w.hi,
@@ -271,6 +288,7 @@ impl TryFrom<WeaponWire> for Weapon {
             reach: w.reach,
             cost: w.cost,
             accuracy_bonus: w.accuracy_bonus,
+            category: w.category,
         })
     }
 }
