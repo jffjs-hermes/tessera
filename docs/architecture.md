@@ -1,6 +1,6 @@
 # Tessera architecture plan
 
-Status: implementation status reconciled through S5 (2027-01-02). Decisions marked **(decided)** were settled with the project owner;
+Status: implementation status reconciled through S5 (2027-01-01). Decisions marked **(decided)** were settled with the project owner;
 everything else is a proposal to revisit when its milestone starts. Library choices were made
 from prior knowledge, so re-check versions and maintenance status before adopting each one.
 

@@ -145,15 +145,57 @@ read-only inspector.
 ### Cleric slice verification
 
 The merged Cleric content is exercised through the native desktop UI and the
-display-free trace. For the human path, run `cargo run -p tessera`, choose
-**New Game → Cleric** (and a race), then verify the native HUD, ability bar,
-ward/status chips, message log, and save/continue flow: use **Mend** and
-**Warding Light**, let a goblin hit the ward before HP, use **Smite**, and
-confirm that charges, statuses, and the rendered state survive **Save →
-Continue**. This path uses the world-rendered UI; `egui` remains only the
-devtools console and inspector.
+display-free trace. For the full human path, start the desktop build with the
+devtools console enabled and select **New Game → Cleric** (and a race):
 
-The deterministic headless evidence is:
+```sh
+cargo run -p tessera --features devtools -- --zone start
+```
+
+The game window uses the native world-rendered UI; press **backtick** (`` ` ``)
+to open the egui development console. The console is the only egui surface;
+the HUD, ability bar, status chips, message log, and dialogs remain native
+overlays. In the console, create a Cleric and buy the two higher ranks that
+are not in the starting kit. These commands use the existing Divine Tutor
+teacher path; no teacher UI is required:
+
+```text
+create Cleric Human will
+train Skill_Radiance Teacher_DivineTutor
+train Skill_Radiance Teacher_DivineTutor
+train Skill_Restoration Teacher_DivineTutor
+train Skill_Restoration Teacher_DivineTutor
+```
+
+The new Cleric starts with **Mend**, **Warding Light**, **Smite**, and
+**Blessing** on the ability bar. The first two Radiance purchases add
+**Blinding Flash** (rank II) and **Consecrated Weapon** (rank III); the first
+and second Restoration purchases add **Renewal** at rank III. Close the console
+with backtick and confirm that all seven abilities are visible on the ability
+bar: use Mend and Warding Light, let a goblin hit the ward before HP, use Smite
+and Blinding Flash against an enemy, and use Consecrated Weapon, Renewal, and
+Blessing to observe their damage, regeneration, and accuracy/status feedback.
+Charges, statuses, messages, and the rendered state should survive **Save →
+Continue**.
+
+The same progression can be checked without a display. This command uses the
+same console commands and prints the granted abilities and remaining points:
+
+```sh
+cargo run -p tessera --features devtools -- --zone start --headless 0 \
+  --exec 'create Cleric Human will' \
+  --exec 'train Skill_Radiance Teacher_DivineTutor' \
+  --exec 'train Skill_Radiance Teacher_DivineTutor' \
+  --exec 'train Skill_Restoration Teacher_DivineTutor' \
+  --exec 'train Skill_Restoration Teacher_DivineTutor' \
+  --exec progression
+```
+
+On the verified run, the output grants Blinding Flash and Consecrated Weapon,
+then Renewal, and ends with `skill points 2`. The desktop window path was not
+run in this headless environment; the exact controls and expected on-screen
+results above are the human verification path. The deterministic save/load
+trace is:
 
 ```sh
 cargo run -p tessera --example cleric_kit_trace
