@@ -156,7 +156,8 @@ The game window uses the native world-rendered UI; press **backtick** (`` ` ``)
 to open the egui development console. The console is the only egui surface;
 the HUD, ability bar, status chips, message log, and dialogs remain native
 overlays. In the console, create a Cleric and buy the two higher ranks that
-are not in the starting kit:
+are not in the starting kit. These commands use the existing Divine Tutor
+teacher path; no teacher UI is required:
 
 ```text
 create Cleric Human will
