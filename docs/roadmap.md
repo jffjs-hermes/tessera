@@ -78,7 +78,7 @@ Execution order: M4, M6 (world slice and demo), M5 (mod loader), M7, M8. M8 may 
 
 ### S5 — Cleric
 
-- [x] **S5 complete (2027-01-02):** playable Cleric class content, Restoration/Aegis/Radiance/Devotion abilities, healing, ward absorption, regeneration, holy damage, native HUD/message-log integration, seeded fixtures, and save/load trace shipped on `main`.
+- [x] **S5 complete (2027-01-01):** playable Cleric class content, Restoration/Aegis/Radiance/Devotion abilities, healing, ward absorption, regeneration, holy damage, native HUD/message-log integration, seeded fixtures, and save/load trace shipped on `main`.
 - **Gap and surface:** use the S3 framework for Restoration, Aegis, Radiance, and Devotion: heals, wards, holy damage, and Withering. Add class content and the status/effect combinations that exercise support play without inventing a class-specific engine.
 - **Subsystems and boundary:** campaign blueprints/scripts, event effects, scheduler charges/cooldowns, and sim metrics; reuse native target/status invariants. Scripts own healing/ward/holy rules and tuning; native owns application order and legality.
 - **Dependencies and missing capability:** S4 is required; no additional engine kind should be assumed until S0 proves the blueprint model. Save active charges/statuses and use deterministic status/combat streams.
