@@ -315,6 +315,11 @@ fn main() {
 
     // ---- Renewal: the regeneration window and its ticks ----------------
     println!("\n-- Renewal (regeneration window, flat cooldown) --");
+    // Clear the field first: the raider's tuned profile can drop a 1 HP Cleric
+    // in a single blow, and a Death respawn would replace the handle this
+    // demonstration is reading. With no enemy in contact the ticks below show
+    // the regeneration window itself, deterministically.
+    sim.despawn_entity(raider).expect("clear the raider");
     set_hp(&broker, cleric, 1);
     let resolved = sim
         .use_ability_now("Ability_Renewal", cleric, None)

@@ -15,6 +15,13 @@
 //! No fixture for any of those exists here, and
 //! `deferred_bands_are_not_measured` asserts the scenario tables carry no band
 //! for them.
+//!
+//! Reproduce the whole table (seed 12345, 100 runs, both classes, all three
+//! scenarios) with:
+//!
+//! ```text
+//! cargo run -p tessera --example balance_table --quiet
+//! ```
 
 use std::path::PathBuf;
 
@@ -118,8 +125,8 @@ fn level_three_cleric_builds_carry_the_reference_ranks() {
         ]
     );
 
-    // The policy script is real content, not a placeholder: it drives the four
-    // measured abilities and never casts Blessing.
+    // The policy script is real content, not a placeholder: it drives all six
+    // measured combat abilities and never casts Blessing.
     let policy = pack
         .read_text(&created.build.policy)
         .expect("reading the expert policy");
@@ -128,6 +135,8 @@ fn level_three_cleric_builds_carry_the_reference_ranks() {
         "Ability_Renewal",
         "Ability_WardingLight",
         "Ability_Smite",
+        "Ability_BlindingFlash",
+        "Ability_ConsecratedWeapon",
     ] {
         assert!(
             policy.contains(ability),
@@ -144,14 +153,16 @@ fn level_three_cleric_builds_carry_the_reference_ranks() {
 fn the_created_build_reaches_the_reference_ranks_and_bands() {
     let pack = pack();
     // The created route applies the preset through the same creation and
-    // purchase seams the console uses; it must land in the same bands as the
-    // blueprint's baked rank table.
+    // purchase seams the console uses; it must land in the same band as the
+    // blueprint's baked rank table. The two build ids fork different per-run
+    // seeds (the run seed labels include the build id), so once the band has
+    // real losses the exact win counts can differ by a run; assert the band,
+    // not count equality.
     let reference = row(&run(&pack, DOORWAY_3, CLERIC, 25, SEED));
     let created = row(&run(&pack, DOORWAY_3, CLERIC_CREATED, 25, SEED));
-    assert_eq!(
-        created.wins, reference.wins,
-        "the creation-route Cleric wins the same doorway runs as the reference build"
-    );
+    let band = band(&pack, DOORWAY_3, "cleric");
+    assert_in_band(DOORWAY_3, "cleric", band, &reference);
+    assert_in_band(DOORWAY_3, "cleric", band, &created);
     assert!(
         created.heal_applied > 0 && created.holy_damage > 0,
         "the creation-route build heals and smites like the reference build"
@@ -205,7 +216,9 @@ fn cleric_bands_are_measured() {
     let open_two = row(&run(&pack, OPEN_2, CLERIC, RUNS, SEED));
     println!(
         "cleric rows: doorway {}% open3 {}% open2 {}% (heal {} / {} / {}, ward {} / {} / {}, \
-         holy {} / {} / {})",
+         holy {} / {} / {}, enemy_attacks {} / {} / {}, enemy_attackers {} / {} / {}, \
+         uses mend {} / {} / {}, renewal {} / {} / {}, warding_light {} / {} / {}, \
+         smite {} / {} / {}, blinding_flash {} / {} / {}, consecrated_weapon {} / {} / {})",
         doorway.win_rate_pct,
         open_three.win_rate_pct,
         open_two.win_rate_pct,
@@ -217,7 +230,31 @@ fn cleric_bands_are_measured() {
         open_two.ward_absorbed,
         doorway.holy_damage,
         open_three.holy_damage,
-        open_two.holy_damage
+        open_two.holy_damage,
+        doorway.enemy_attacks_on_player,
+        open_three.enemy_attacks_on_player,
+        open_two.enemy_attacks_on_player,
+        doorway.enemy_attackers,
+        open_three.enemy_attackers,
+        open_two.enemy_attackers,
+        doorway.mend_uses,
+        open_three.mend_uses,
+        open_two.mend_uses,
+        doorway.renewal_uses,
+        open_three.renewal_uses,
+        open_two.renewal_uses,
+        doorway.warding_light_uses,
+        open_three.warding_light_uses,
+        open_two.warding_light_uses,
+        doorway.smite_uses,
+        open_three.smite_uses,
+        open_two.smite_uses,
+        doorway.blinding_flash_uses,
+        open_three.blinding_flash_uses,
+        open_two.blinding_flash_uses,
+        doorway.consecrated_weapon_uses,
+        open_three.consecrated_weapon_uses,
+        open_two.consecrated_weapon_uses
     );
 
     assert_in_band(
@@ -226,24 +263,12 @@ fn cleric_bands_are_measured() {
         band(&pack, DOORWAY_3, "cleric"),
         &doorway,
     );
+    assert_in_band(OPEN_3, "cleric", band(&pack, OPEN_3, "cleric"), &open_three);
     assert_in_band(OPEN_2, "cleric", band(&pack, OPEN_2, "cleric"), &open_two);
 
-    // The open-3 row is the one approved band the shipped kit does not land
-    // inside: Smite resolves with no accuracy term, so the level-3 Cleric
-    // out-damages three raiders before its healing throughput matters, and the
-    // row measures the top of the range instead of the approved [50, 85].
-    // The approved band is NOT widened here; the measured value is pinned and
-    // the band re-approval (or an ability tuning pass) is a recorded delivery
-    // decision. Moving off the pin means re-measuring, not re-pinning blindly.
-    assert_eq!(
-        open_three.win_rate_pct, 100,
-        "open-3 Cleric win rate moved off the pinned 100; the approved design band is [50, 85], \
-         so re-measure and record the new row before changing the pin"
-    );
-
     // Every measured row carries the three ability-kit channels: the healer is
-    // actually healing, the ward is actually absorbing, and every run lands
-    // holy damage.
+    // actually healing, the ward is actually absorbing (timed to be live on
+    // arrival, not expired in transit), and every run lands holy damage.
     for summary in [&doorway, &open_three, &open_two] {
         assert!(
             summary.heal_applied > 0,
@@ -253,11 +278,32 @@ fn cleric_bands_are_measured() {
             summary.holy_damage > 0,
             "the Cleric rows must show holy damage"
         );
+        assert!(
+            summary.ward_absorbed > 0,
+            "the Cleric rows must show ward absorption in every measured row"
+        );
+        // Explicit per-ability cast counters prove the whole six-ability combat
+        // kit is exercised, not just the aggregate heal/ward/holy channels.
+        for (name, uses) in [
+            ("Mend", summary.mend_uses),
+            ("Renewal", summary.renewal_uses),
+            ("Warding Light", summary.warding_light_uses),
+            ("Smite", summary.smite_uses),
+            ("Blinding Flash", summary.blinding_flash_uses),
+            ("Consecrated Weapon", summary.consecrated_weapon_uses),
+        ] {
+            assert!(
+                uses > 0,
+                "the measured Cleric rows must use {name} (got {uses})"
+            );
+        }
+        // No raider attacks a packmate: every resolved enemy attack is aimed
+        // at the player (the occupancy-aware path seam).
+        assert_eq!(
+            summary.enemy_attacks, summary.enemy_attacks_on_player,
+            "no enemy attack may target another enemy"
+        );
     }
-    assert!(
-        doorway.ward_absorbed > 0 || open_three.ward_absorbed > 0,
-        "the ward must absorb damage somewhere in the measured rows"
-    );
 }
 
 #[test]
@@ -272,22 +318,18 @@ fn knight_rows_are_unchanged() {
         doorway.win_rate_pct, open_three.win_rate_pct, open_two.win_rate_pct
     );
 
-    // The existing Knight acceptance rows: the doorway band and the 2-open row
-    // are asserted inside their approved bands, and the 3-open row keeps the
-    // measured value the phase-1/phase-2 acceptance pinned (the design band is
-    // [55, 85] and the shipped Knight lands above it, which those fixtures
-    // record). No Cleric-side fixture or native seam may move any of them.
+    // The existing Knight acceptance rows, now in their approved bands: doorway
+    // >= 90, open-3 [55, 85], open-2 >= 90. The occupancy-aware raider path
+    // gives the open pack simultaneous pressure, so the open-3 row is measured
+    // inside its band rather than pinned at 100.
     assert_in_band(
         DOORWAY_3,
         "expert",
         band(&pack, DOORWAY_3, "expert"),
         &doorway,
     );
+    assert_in_band(OPEN_3, "expert", band(&pack, OPEN_3, "expert"), &open_three);
     assert_in_band(OPEN_2, "expert", band(&pack, OPEN_2, "expert"), &open_two);
-    assert_eq!(
-        open_three.win_rate_pct, 100,
-        "the Knight open-3 row moved off its pinned 100 (Knight bands must stay unchanged)"
-    );
     // A Knight carries none of the Cleric channels: the new metric plumbing
     // must not invent healing, absorption or holy damage for it.
     for summary in [&doorway, &open_three, &open_two] {
@@ -329,6 +371,16 @@ fn the_report_carries_the_ability_kit_channels() {
         "\"ward_absorbed\":",
         "\"holy_damage\":",
         "\"stagger_lock_pct\":",
+        "\"enemy_attacks\":",
+        "\"enemy_attacks_on_player\":",
+        "\"enemy_attackers\":",
+        "\"first_enemy_attack_turn\":",
+        "\"mend_uses\":",
+        "\"renewal_uses\":",
+        "\"warding_light_uses\":",
+        "\"smite_uses\":",
+        "\"blinding_flash_uses\":",
+        "\"consecrated_weapon_uses\":",
         "\"summary\":true",
     ] {
         assert!(report.contains(field), "the report must carry {field}");

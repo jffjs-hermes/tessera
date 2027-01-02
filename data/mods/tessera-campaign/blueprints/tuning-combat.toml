@@ -6,7 +6,10 @@
 # `engine.tuning("Tuning_Combat")` — the script-visible number source for the
 # vertical-slice checks. `bash_lo`/`bash_hi` mirror `Ability_ShieldBash`'s
 # `parts.Damage`, and `goblin_hp` mirrors the Goblin patch; keep them in sync
-# when tuning the demo numbers.
+# when tuning the demo numbers. `goblin_hp = 20` is a script-visible fixture
+# key for the demo Goblin, NOT the spawned GoblinRaider HP: the raider's HP is
+# its own blueprint Health/derived max_hp (L2, T9 -> 34), see
+# docs/balance-goblin-encounter.md.
 #
 # S1: this file RESTATES the full base key set (M2 whole-part replace would
 # otherwise drop every base key — s1-stats §4.1), then adds the campaign's

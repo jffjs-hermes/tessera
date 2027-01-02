@@ -63,7 +63,7 @@ parts.Skills = { ranks = { Skill_Restoration = 3, Skill_Aegis = 1, Skill_Radianc
 # The creation preset: rank I on the class skill and each listed skill, with the
 # per-rank purchase discount. These four rank-I grants are the starting kit.
 parts.Class = { name = "Cleric", class_skill = "Skill_Restoration", skills = ["Skill_Aegis", "Skill_Radiance", "Skill_Devotion"], discount_per_rank = 1 }
-parts.Abilities = { list = ["Ability_Mend", "Ability_WardingLight", "Ability_Smite", "Ability_Renewal", "Ability_ConsecratedWeapon", "Ability_Blessing"] }
+parts.Abilities = { list = ["Ability_Mend", "Ability_WardingLight", "Ability_Smite", "Ability_Renewal", "Ability_BlindingFlash", "Ability_ConsecratedWeapon", "Ability_Blessing"] }
 parts.Equipment = { main_hand = "Item_Mace", body = "Item_Brigandine", arms = "Item_BrigandineSleeves", legs = "Item_BrigandineBoots" }
 # The carried kit: the holy symbol (the casting focus), bandages, one healing
 # potion and the coin purse. Inventory order is the pack order.

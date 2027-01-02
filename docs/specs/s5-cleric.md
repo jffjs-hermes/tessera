@@ -429,6 +429,14 @@ documented in the fixture so results reproduce):**
 - **Knight bands unchanged**: the existing Knight rows (100% doorway, 82% open,
   100% 2-open) must keep passing — the hp_floor fix (§9) and any S5 native
   seam may not shift them; assert it in CI.
+- **Implementation record (post-fixture tuning):** the measured rows are now
+  asserted inside these bands (no pinned 100% open-3): at seed 12345 / 100 runs
+  Knight is 100% / 73% / 100% and Cleric is 96% / 75% / 100% for
+  doorway-3 / open-3 / open-2. The encounter-behaviour fix (occupancy-aware
+  raider path; no raider-on-raider bump attacks), the raider stat tuning, the
+  full-kit policy timing, and the exact reproduction command
+  (`cargo run -p tessera --example balance_table --quiet`) are recorded in
+  [../balance-goblin-encounter.md](../balance-goblin-encounter.md).
 - **Unmeasured/deferred bands (explicit):** Graveyard/undead and cult
   (Warden/Zealot/Bonecaller/Acolyte/Captain) scenarios — blocked on S8 holy
   bonus; Blessing-inclusive builds — unmeasured by decision 5; ranks IV–V;

@@ -91,6 +91,22 @@ fn octile_heuristic(from: Point, to: Point) -> u32 {
 /// two are indistinguishable to the caller, deliberately: both mean "don't
 /// move along a path"). `start == goal` returns an empty path.
 pub fn path(zone: &Zone, from: Point, to: Point, max_nodes: u32) -> Option<Vec<Point>> {
+    path_avoiding(zone, from, to, max_nodes, &|_, _| false)
+}
+
+/// A\* path like [`path`], but treating cells for which `blocked(x, y)` is true
+/// as impassable — except the goal cell, which stays reachable so a chaser can
+/// approach (and bump) an occupied target. This is the occupancy-aware path the
+/// live broker supplies: packs fan out around each other in the open while a
+/// single-cell doorway still serializes them. Determinism is unchanged (the
+/// neighbour order and tie-breaking are the same as [`path`]).
+pub fn path_avoiding(
+    zone: &Zone,
+    from: Point,
+    to: Point,
+    max_nodes: u32,
+    blocked: &dyn Fn(i32, i32) -> bool,
+) -> Option<Vec<Point>> {
     if from == to {
         return Some(Vec::new());
     }
@@ -152,6 +168,9 @@ pub fn path(zone: &Zone, from: Point, to: Point, max_nodes: u32) -> Option<Vec<P
                 continue;
             }
             let ni = idx(Point::new(nx, ny));
+            if ni != goal && blocked(nx, ny) {
+                continue;
+            }
             if seen[ni] == generation {
                 continue;
             }
@@ -549,6 +568,43 @@ mod tests {
         assert_eq!(
             nearest_walkable_empty(&z, &no_occupant(), 1, 1),
             Some(Point::new(1, 1))
+        );
+    }
+
+    // ---- occupancy-aware A* ------------------------------------------------
+
+    #[test]
+    fn path_avoiding_routes_around_blocked_cells_and_allows_the_goal() {
+        let z = zone(&["#######", "#.....#", "#.....#", "#.....#", "#######"]);
+        // A packmate occupying the direct row: the path detours around it.
+        let blocked = |x: i32, y: i32| x == 3 && y == 2;
+        let p = path_avoiding(&z, Point::new(1, 2), Point::new(5, 2), 4096, &blocked)
+            .expect("detour exists");
+        assert!(
+            !p.iter().any(|c| c.x == 3 && c.y == 2),
+            "the path must route around the occupied cell: {p:?}"
+        );
+        assert_eq!(*p.last().expect("non-empty"), Point::new(5, 2));
+
+        // The goal stays reachable even when occupied (the final step bumps).
+        let goal_blocked = |x: i32, y: i32| x == 5 && y == 2;
+        let p2 = path_avoiding(&z, Point::new(1, 2), Point::new(5, 2), 4096, &goal_blocked)
+            .expect("occupied goal stays reachable");
+        assert_eq!(*p2.last().expect("non-empty"), Point::new(5, 2));
+
+        // A blocked choke cell disconnects the rooms: no path, so a raider waits.
+        let choke = zone(&["#####", "#...#", "##.##", "#...#", "#####"]);
+        let blocked_gap = |x: i32, y: i32| x == 2 && y == 2;
+        assert_eq!(
+            path_avoiding(
+                &choke,
+                Point::new(1, 1),
+                Point::new(1, 3),
+                4096,
+                &blocked_gap
+            ),
+            None,
+            "a single-cell choke blocked by a packmate has no alternate route"
         );
     }
 }

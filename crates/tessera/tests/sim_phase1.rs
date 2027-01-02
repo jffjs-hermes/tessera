@@ -121,15 +121,13 @@ fn open_acceptance_500_runs_measured() {
     let results = run(&pack, "sim/scenarios/open_3_goblins.toml", 500, 12345);
     let summary = SimSummary::from_runs(&results);
     assert_eq!(summary.runs, 500);
-    // The scenario's design band stays [55, 85]. Phase 1 measures 100 on this
-    // arena: the slice has no Dirty Trick, no abilities and no statuses, so
-    // three raiders that arrive one at a time cannot pressure a Knight holding
-    // a 19% block and 40 slash resistance. Per the recorded band policy the
-    // measured value is pinned here (not a widened band) and re-measured when
-    // the ability/status slice lands.
-    assert_eq!(
-        summary.win_rate_pct, 100,
-        "phase-1 open win rate moved ({}); re-measure and record the new value",
+    // The scenario's approved band is [55, 85]. With the occupancy-aware raider
+    // path, the open pack arrives together and exerts simultaneous pressure, so
+    // the measured row lands inside the band: assert the band itself, never a
+    // pinned 100%.
+    assert!(
+        (55..=85).contains(&summary.win_rate_pct),
+        "open win rate {} outside the approved [55, 85] band",
         summary.win_rate_pct
     );
     // The open arena is still a real fight: the Knight loses shield-free runs
